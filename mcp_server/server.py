@@ -1,19 +1,19 @@
 """MCP server: lets Claude Desktop or Claude Code read the baby log and add notes.
 
-It talks over stdio and reads the same SQLite file as the web app. Start it with
+It talks over stdio. By default it reads the same SQLite file as the web app; when
+VOICE_LOGGER_URL and VOICE_LOGGER_TOKEN are set it calls the deployed app instead. Start it with
 `uv run voice-logger-mcp` (Claude does this for you once it is configured).
 """
 
-import uuid
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
-from api import db, stats
+from api import stats
 from api.config import Settings, load_settings
-from api.schema import ExtractedEvent
+from api.store import StoreError, open_store
 from api.summary import weekly_summary_markdown
 
 INSTRUCTIONS = """\
@@ -49,10 +49,10 @@ def _range(start_date: str, end_date: str) -> tuple[date, date]:
     return start, end
 
 
-def create_server(settings: Settings | None = None) -> MCPServer:
+def create_server(settings: Settings | None = None, store=None) -> MCPServer:
     settings = settings or load_settings()
     tz = settings.tz
-    db.init(settings.db_path)
+    store = store or open_store(settings)
     server = MCPServer("baby-data", instructions=INSTRUCTIONS)
 
     def moment(value: str, name: str, *, end_of_day: bool = False) -> datetime:
@@ -67,6 +67,13 @@ def create_server(settings: Settings | None = None) -> MCPServer:
                 f"{name} must look like 2026-11-24 or 2026-11-24T02:10, not {value!r}"
             ) from None
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=tz)
+
+    def reading(action):
+        """Run a store call, turning a connection or token problem into a message Claude can relay."""
+        try:
+            return action()
+        except StoreError as err:
+            raise ToolError(str(err)) from None
 
     def public(event: dict) -> dict:
         return {key: event[key] for key in ("id", "type", "at", "details", "raw_utterance", "confidence")}
@@ -88,7 +95,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         end = moment(until, "until", end_of_day=True) if until else None
         if start is None and end is None:
             start = datetime.now(tz) - timedelta(days=7)
-        events = db.query_events(settings.db_path, type=type, since=start, until=end)
+        events = reading(lambda: store.query(type=type, since=start, until=end))
         return {
             "timezone": str(tz),
             "total_matching": len(events),
@@ -105,7 +112,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         midnight is split between the two days.
         """
         start, end = _range(start_date, end_date)
-        events = stats.load_events(settings.db_path, start, end, tz)
+        events = reading(lambda: stats.load_events(store, start, end, tz))
         return {"timezone": str(tz), "days": stats.daily_totals(events, start, end, tz)}
 
     @server.tool()
@@ -116,7 +123,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         the next. hours is null when no complete sleep was logged that night.
         """
         start, end = _range(start_date, end_date)
-        events = stats.load_events(settings.db_path, start, end, tz)
+        events = reading(lambda: stats.load_events(store, start, end, tz))
         return {"timezone": str(tz), "nights": stats.longest_sleep_stretches(events, start, end, tz)}
 
     @server.tool()
@@ -129,7 +136,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         """
         a, b = _date(week_a, "week_a"), _date(week_b, "week_b")
         first, last = min(a, b), max(a, b) + timedelta(days=6)
-        events = stats.load_events(settings.db_path, first, last, tz)
+        events = reading(lambda: stats.load_events(store, first, last, tz))
         return {"timezone": str(tz), **stats.compare_weeks(events, a, b, tz)}
 
     @server.tool()
@@ -142,9 +149,7 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         if not text:
             raise ToolError("the note is empty")
         when = moment(at, "at") if at else datetime.now(tz)
-        note = ExtractedEvent(type="note", at=when, confidence=1.0, note=text[:2000])
-        saved = db.insert_batch(settings.db_path, uuid.uuid4().hex, [note], f"(added through Claude) {text}", tz)
-        return public(saved[0])
+        return public(reading(lambda: store.add_note(text[:2000], when, "added through Claude")))
 
     @server.resource(
         "baby://summary/this-week",
@@ -153,11 +158,18 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         mime_type="text/markdown",
     )
     def this_week() -> str:
-        return weekly_summary_markdown(settings.db_path, datetime.now(tz).date(), tz)
+        try:
+            return weekly_summary_markdown(store, datetime.now(tz).date(), tz)
+        except StoreError as err:
+            raise ResourceError(str(err)) from None
 
     return server
 
 
 def main() -> None:
     """Entry point for `uv run voice-logger-mcp`."""
-    create_server().run("stdio")
+    try:
+        server = create_server()
+    except StoreError as err:
+        raise SystemExit(str(err)) from None
+    server.run("stdio")

@@ -16,6 +16,7 @@ from fpdf.fonts import FontFace
 
 from . import stats
 from .config import ROOT, load_settings
+from .store import open_store
 
 COMPARED = [
     ("feeds", "Feeds"),
@@ -61,12 +62,12 @@ def week_ending(end: date) -> tuple[date, date]:
     return end - timedelta(days=6), end
 
 
-def weekly_summary_markdown(db_path: Path, end: date, tz: ZoneInfo, now: datetime | None = None) -> str:
+def weekly_summary_markdown(store, end: date, tz: ZoneInfo, now: datetime | None = None) -> str:
     """Markdown summary of the 7 days ending on `end`, compared with the 7 days before."""
     now = now or datetime.now(tz)
     start, end = week_ending(end)
     previous = start - timedelta(days=7)
-    events = stats.load_events(db_path, previous, end, tz)
+    events = stats.load_events(store, previous, end, tz)
     in_week = [e for e in events if start <= datetime.fromisoformat(e["at"]).astimezone(tz).date() <= end]
 
     lines = [
@@ -180,7 +181,7 @@ def main() -> None:
 
     settings = load_settings()
     end = date.fromisoformat(args.end) if args.end else datetime.now(settings.tz).date()
-    text = weekly_summary_markdown(settings.db_path, end, settings.tz)
+    text = weekly_summary_markdown(open_store(settings), end, settings.tz)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

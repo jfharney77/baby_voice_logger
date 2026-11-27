@@ -165,3 +165,35 @@ def query_events(
         args.append(limit)
     with connect(db_path) as conn:
         return [_row(r) for r in conn.execute(sql, args)]
+
+
+def import_events(db_path: Path, events: list[dict], tz: ZoneInfo) -> tuple[int, int]:
+    """Copy events from another database. Returns (imported, skipped).
+
+    An event is skipped when one with the same type, time, wording and details is
+    already here, so running an import twice adds nothing the second time.
+    """
+    now = _now_utc()
+    batch_id = "import-" + now
+    imported = skipped = 0
+    with connect(db_path) as conn:
+        for e in events:
+            at: datetime = e["at"]
+            at_utc = at.astimezone(timezone.utc).isoformat(timespec="seconds")
+            details = json.dumps(e["details"], sort_keys=True)
+            same = conn.execute(
+                "SELECT details FROM events WHERE deleted_at IS NULL AND type = ? AND at_utc = ?"
+                " AND raw_utterance = ?",
+                (e["type"], at_utc, e["raw_utterance"]),
+            ).fetchall()
+            if any(json.dumps(json.loads(r["details"]), sort_keys=True) == details for r in same):
+                skipped += 1
+                continue
+            conn.execute(
+                "INSERT INTO events (batch_id, type, at, at_utc, details, raw_utterance,"
+                " confidence, replaces_id, created_at) VALUES (?,?,?,?,?,?,?,NULL,?)",
+                (batch_id, e["type"], at.astimezone(tz).isoformat(timespec="seconds"), at_utc,
+                 json.dumps(e["details"]), e["raw_utterance"], e["confidence"], now),
+            )
+            imported += 1
+    return imported, skipped

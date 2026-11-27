@@ -14,12 +14,14 @@ dependencies = [
     "mcp>=2.3.0",
     "fpdf2>=2.9.0",
     "markdown>=3.11.4",
+    "httpx>=0.28.1",
 ]
 
 [project.scripts]
 voice-logger = "api.main:run"
 voice-logger-mcp = "mcp_server.server:main"
 voice-logger-summary = "api.summary:main"
+voice-logger-import = "api.importer:main"
 
 [dependency-groups]
 dev = [

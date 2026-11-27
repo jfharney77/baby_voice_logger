@@ -11,6 +11,7 @@ import pytest
 from api import db, stats
 from api.config import Settings
 from api.schema import ExtractedEvent
+from api.store import LocalStore
 from api.summary import markdown_to_pdf, weekly_summary_markdown
 from mcp_server.server import create_server
 
@@ -54,7 +55,7 @@ def settings(tmp_path):
 
 
 def load(settings, start, end):
-    return stats.load_events(settings.db_path, start, end, TZ)
+    return stats.load_events(LocalStore(settings.db_path, TZ), start, end, TZ)
 
 
 def test_daily_totals(settings):
@@ -92,7 +93,7 @@ def test_compare_weeks(settings):
 
 def test_weekly_summary_and_pdf(settings):
     now = datetime(2026, 11, 24, 15, 0, tzinfo=TZ)
-    text = weekly_summary_markdown(settings.db_path, date(2026, 11, 24), TZ, now)
+    text = weekly_summary_markdown(LocalStore(settings.db_path, TZ), date(2026, 11, 24), TZ, now)
     assert "# Baby log: Wed Nov 18 to Tue Nov 24, 2026" in text
     assert "| Mon Nov 23 | 2 | 4 | 15 | 2 | 2 | 1 | 5.5 |" in text
     assert "| Mon Nov 23 | 10:00 PM | 3:00 AM | 5 |" in text
@@ -103,8 +104,7 @@ def test_weekly_summary_and_pdf(settings):
 
 
 def test_empty_week_summary(tmp_path):
-    db.init(tmp_path / "empty.db")
-    text = weekly_summary_markdown(tmp_path / "empty.db", date(2026, 11, 24), TZ)
+    text = weekly_summary_markdown(LocalStore(tmp_path / "empty.db", TZ), date(2026, 11, 24), TZ)
     assert "Nothing was logged" in text
     assert markdown_to_pdf(text).startswith(b"%PDF")
 

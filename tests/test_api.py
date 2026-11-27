@@ -154,14 +154,24 @@ def test_page_is_served(app):
 def test_token_is_required_when_set(tmp_path):
     client, fake = make(tmp_path, token="s3cret")
     fake.next = [bottle()]
-    assert client.get("/").status_code == 401
-    assert client.get("/events").status_code == 401
+    assert client.get("/").headers["location"] == "/login"
+    assert "Sign in" in client.get("/login").text
+    assert client.get("/health").json()["status"] == "ok"      # open, for the host's health check
+    assert client.get("/manifest.json").status_code == 200     # open, for the phone home screen
+    for path in ("/events", "/app.js", "/export", "/export.csv", "/summary.pdf", "/api/events"):
+        assert client.get(path).status_code == 401, path
+    assert client.post("/api/import", json={"events": []}).status_code == 401
+    assert client.post("/api/notes", json={"text": "x"}).status_code == 401
+    assert client.delete("/events/1").status_code == 401
     assert client.post("/log", json={"text": "x"}).status_code == 401
     assert client.get("/events", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/events", headers={"Authorization": "Bearer s3cret"}).status_code == 200
 
-    # Opening /?token=... stores the cookie, after which the page works.
-    assert client.get("/?token=s3cret").status_code == 307
+    # A wrong token is refused; the right one sets a cookie, after which the page works.
+    wrong = client.post("/login", data={"token": "nope"})
+    assert wrong.status_code == 401 and "Wrong token" in wrong.text
+    right = client.post("/login", data={"token": "s3cret"})
+    assert right.status_code == 303 and "HttpOnly" in right.headers["set-cookie"]
     assert client.get("/").status_code == 200
     assert client.post("/log", json={"text": "x"}).status_code == 200
 

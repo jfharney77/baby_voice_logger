@@ -21,6 +21,11 @@ class Settings:
     provider: str  # "anthropic", "openai" or "openrouter"
     model: str
     effort: str  # how hard the model thinks per request; "default" leaves it to the model
+    on_railway: bool = False
+    persistent: bool = True  # False when deployed without a volume, so data dies on redeploy
+    max_logs_per_hour: int = 120  # cost guard on calls to the AI model
+    remote_url: str = ""  # laptop only: the deployed app the MCP server and import command talk to
+    remote_token: str = ""
 
 
 PROVIDERS = {
@@ -45,15 +50,29 @@ def load_settings() -> Settings:
         raise SystemExit(f"LLM_PROVIDER must be one of {', '.join(PROVIDERS)}, not '{provider}'.")
     _, model_var, default_model = PROVIDERS[provider]
     model = os.environ.get(model_var) or default_model
+    # Railway sets these itself. With a volume attached and no DB_PATH, keep the
+    # database on the volume so a redeploy does not erase it.
+    on_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT_NAME") or os.environ.get("RAILWAY_PROJECT_ID"))
+    volume = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or ""
+    if os.environ.get("DB_PATH"):
+        db_path = ROOT / os.environ["DB_PATH"]  # a relative path is relative to the project folder
+    elif on_railway and volume:
+        db_path = Path(volume) / "events.db"
+    else:
+        db_path = ROOT / "data" / "events.db"
     return Settings(
-        host=os.environ.get("HOST") or "127.0.0.1",
+        host=os.environ.get("HOST") or ("0.0.0.0" if on_railway else "127.0.0.1"),
         port=int(os.environ.get("PORT") or 8000),
-        # A relative DB_PATH is relative to the project folder, wherever the app is started from.
-        db_path=ROOT / (os.environ.get("DB_PATH") or "./data/events.db"),
+        db_path=db_path,
         app_token=os.environ.get("APP_TOKEN") or "",
         tz=ZoneInfo(os.environ.get("APP_TZ") or "America/New_York"),
         provider=provider,
         model=model,
         effort=(os.environ.get("REASONING_EFFORT") or "low").strip().lower(),
+        on_railway=on_railway,
+        persistent=not on_railway or bool(volume) or bool(os.environ.get("DB_PATH")),
+        max_logs_per_hour=int(os.environ.get("MAX_LOGS_PER_HOUR") or 120),
+        remote_url=(os.environ.get("VOICE_LOGGER_URL") or "").strip().rstrip("/"),
+        remote_token=(os.environ.get("VOICE_LOGGER_TOKEN") or "").strip(),
     )
 

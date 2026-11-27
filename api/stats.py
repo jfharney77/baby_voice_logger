@@ -4,13 +4,12 @@ Everything here reports counts and durations only. Nothing judges whether a numb
 normal or concerning.
 
 Every function takes `events` sorted oldest first, in the shape api/db.py returns.
+`store` is a LocalStore or RemoteStore from api/store.py.
 """
 
 from datetime import date, datetime, time, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import db
 
 # A "sleep" longer than this almost certainly means a wake-up was never logged.
 MAX_SLEEP = timedelta(hours=16)
@@ -27,11 +26,10 @@ def _midnight(day: date, tz: ZoneInfo) -> datetime:
     return datetime.combine(day, time(0, 0), tzinfo=tz)
 
 
-def load_events(db_path: Path, start: date, end: date, tz: ZoneInfo) -> list[dict]:
+def load_events(store, start: date, end: date, tz: ZoneInfo) -> list[dict]:
     """Events from the day before `start` through the day after `end`, so sleep
     that crosses midnight at either edge is still paired up."""
-    return db.query_events(
-        db_path,
+    return store.query(
         since=_midnight(start - timedelta(days=1), tz),
         until=_midnight(end + timedelta(days=2), tz),
     )

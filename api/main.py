@@ -1,22 +1,40 @@
-"""FastAPI app: serves the webpage and the /log, /undo, /events and /export.csv endpoints."""
+"""FastAPI app: the webpage, the logging endpoints, login, and the API the MCP server calls."""
 
 import csv
 import hmac
+import html
 import io
+import threading
+import time
 import uuid
+from collections import defaultdict, deque
 from datetime import datetime
+from pathlib import Path
+from urllib.parse import parse_qs
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import db
 from .config import ROOT, Settings, has_api_key, load_settings
+from .schema import EventType
+from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
 from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
 
-WEB = ROOT / "web"
+# The web folder sits next to the code; fall back to the working directory for
+# builds that install the package somewhere else.
+WEB = next((p for p in (ROOT / "web", Path.cwd() / "web") if p.is_dir()), ROOT / "web")
+PUBLIC_FILES = {
+    "manifest.json": "application/manifest+json",
+    "icon-192.png": "image/png",
+    "icon-512.png": "image/png",
+    "apple-touch-icon.png": "image/png",
+}
+LOGIN_TRIES = 10            # wrong tokens allowed per address...
+LOGIN_WINDOW = 15 * 60      # ...in this many seconds
 COOKIE = "app_token"
 UNSURE_BELOW = 0.7  # confidence under this gets a "not sure" warning on the page
 
@@ -68,30 +86,138 @@ class UndoRequest(BaseModel):
     batch_id: str
 
 
+class NoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    at: datetime | None = None
+    source: str = Field(default="added through the API", max_length=60)
+
+
+class ImportedEvent(BaseModel):
+    type: EventType
+    at: datetime
+    details: dict = Field(default_factory=dict)
+    raw_utterance: str = Field(default="", max_length=2000)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+
+
+class ImportRequest(BaseModel):
+    events: list[ImportedEvent] = Field(max_length=5000)
+
+
+class SlidingLimit:
+    """Allow at most `limit` hits per `window` seconds for each key."""
+
+    def __init__(self, limit: int, window: float):
+        self.limit, self.window = limit, window
+        self._hits: dict[str, deque] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str) -> deque:
+        hits = self._hits[key]
+        cutoff = time.monotonic() - self.window
+        while hits and hits[0] < cutoff:
+            hits.popleft()
+        return hits
+
+    def full(self, key: str = "") -> bool:
+        with self._lock:
+            return len(self._recent(key)) >= self.limit
+
+    def hit(self, key: str = "") -> None:
+        with self._lock:
+            self._recent(key).append(time.monotonic())
+
+
 def create_app(settings: Settings | None = None, extractor=extract_events) -> FastAPI:
     settings = settings or load_settings()
+    exposed = settings.on_railway or settings.host not in ("127.0.0.1", "localhost", "::1")
+    if exposed and not settings.app_token:
+        raise SystemExit(
+            "APP_TOKEN is not set. It is required whenever the app is reachable from outside "
+            "this computer. Set APP_TOKEN to a long random string and start again."
+        )
     db.init(settings.db_path)
-    app = FastAPI(title="Voice Logger")
+    store = LocalStore(settings.db_path, settings.tz)
+    app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None)
+    login_failures = SlidingLimit(LOGIN_TRIES, LOGIN_WINDOW)
+    model_calls = SlidingLimit(settings.max_logs_per_hour, 3600)
+
+    def token_ok(given: str) -> bool:
+        return hmac.compare_digest(given.encode(), settings.app_token.encode())
+
+    def logged_in(request: Request) -> bool:
+        if not settings.app_token:
+            return True
+        header = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        return token_ok(header or request.cookies.get(COOKIE, ""))
 
     def require_token(request: Request) -> None:
-        if not settings.app_token:
-            return
-        header = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        given = header or request.cookies.get(COOKIE, "")
-        if not hmac.compare_digest(given.encode(), settings.app_token.encode()):
+        if not logged_in(request):
             raise HTTPException(401, "Missing or wrong app token.")
+
+    def aware(moment: datetime | None) -> datetime | None:
+        """Times without an offset are taken to be in the household timezone."""
+        if moment is None or moment.tzinfo is not None:
+            return moment
+        return moment.replace(tzinfo=settings.tz)
 
     def present(event: dict, now: datetime) -> dict:
         return {**event, "summary": describe(event, now), "unsure": event["confidence"] < UNSURE_BELOW}
 
+    def login_page(error: str = "", status: int = 200) -> HTMLResponse:
+        page = (WEB / "login.html").read_text()
+        note = f'<p id="error" role="alert">{html.escape(error)}</p>' if error else ""
+        return HTMLResponse(page.replace("<!--ERROR-->", note), status_code=status)
+
+    # ---- open to everyone: health check, login, home-screen files -------------
+
+    @app.get("/health")
+    def health():
+        db.recent_events(settings.db_path, 1)  # fails loudly if the database is unreachable
+        return {"status": "ok", "persistent": settings.persistent}
+
+    @app.get("/login")
+    def login_form(request: Request):
+        if logged_in(request):
+            return RedirectResponse("/", status_code=303)
+        return login_page()
+
+    @app.post("/login")
+    async def login(request: Request):
+        # Railway's proxy passes the caller's address in X-Real-IP.
+        address = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+        if login_failures.full(address):
+            return login_page("Too many wrong tries. Wait 15 minutes and try again.", 429)
+        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+        token = (form.get("token") or [""])[0].strip()
+        if not settings.app_token or not token_ok(token):
+            login_failures.hit(address)
+            return login_page("Wrong token. Check it and try again.", 401)
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie(
+            COOKIE, token, max_age=365 * 86400, httponly=True, samesite="lax",
+            secure=settings.on_railway or request.url.scheme == "https",
+        )
+        return response
+
+    @app.post("/logout")
+    def logout():
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE)
+        return response
+
+    def serve_public(name: str, media_type: str):
+        return lambda: FileResponse(WEB / name, media_type=media_type)
+
+    for name, media_type in PUBLIC_FILES.items():
+        app.get(f"/{name}")(serve_public(name, media_type))
+
+    # ---- the page ---------------------------------------------------------------
+
     @app.get("/")
-    def index(request: Request, token: str | None = None):
-        # Opening /?token=... once stores the token in a cookie.
-        if token is not None and settings.app_token:
-            response = RedirectResponse("/")
-            response.set_cookie(COOKIE, token, max_age=365 * 86400, httponly=True, samesite="strict")
-            return response
-        require_token(request)
+    def index(request: Request):
+        if not logged_in(request):
+            return RedirectResponse("/login", status_code=303)
         return FileResponse(WEB / "index.html")
 
     @app.get("/app.js", dependencies=[Depends(require_token)])
@@ -100,6 +226,9 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
 
     @app.post("/log", dependencies=[Depends(require_token)])
     def log(body: LogRequest):
+        if model_calls.full():
+            raise HTTPException(429, f"Hourly limit of {settings.max_logs_per_hour} logs reached. Try again later.")
+        model_calls.hit()
         now = datetime.now(settings.tz)
         text = body.text.strip()
         recent = db.recent_events(settings.db_path, 5)
@@ -148,21 +277,44 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
         rows = db.list_events(settings.db_path, max(1, min(limit, 500)))
         return {"events": [present(e, now) for e in rows]}
 
+    # ---- for the MCP server and the import command -------------------------------
+
+    @app.get("/api/events", dependencies=[Depends(require_token)])
+    def api_events(type: EventType | None = None, since: datetime | None = None, until: datetime | None = None):
+        """Raw events that happened in [since, until), oldest first."""
+        return {"events": store.query(type=type, since=aware(since), until=aware(until))}
+
+    @app.post("/api/notes", dependencies=[Depends(require_token)])
+    def api_add_note(body: NoteRequest):
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(422, "The note is empty.")
+        return store.add_note(text, aware(body.at) or datetime.now(settings.tz), body.source)
+
+    @app.post("/api/import", dependencies=[Depends(require_token)])
+    def api_import(body: ImportRequest):
+        rows = [{**e.model_dump(), "at": aware(e.at)} for e in body.events]
+        imported, skipped = db.import_events(settings.db_path, rows, settings.tz)
+        return {"imported": imported, "skipped": skipped}
+
+    # ---- summary and backup ---------------------------------------------------------
+
     @app.get("/summary.md", dependencies=[Depends(require_token)])
     def summary_md():
-        text = weekly_summary_markdown(settings.db_path, datetime.now(settings.tz).date(), settings.tz)
+        text = weekly_summary_markdown(store, datetime.now(settings.tz).date(), settings.tz)
         return Response(text, media_type="text/markdown; charset=utf-8")
 
     @app.get("/summary.pdf", dependencies=[Depends(require_token)])
     def summary_pdf():
         today = datetime.now(settings.tz).date()
-        pdf = markdown_to_pdf(weekly_summary_markdown(settings.db_path, today, settings.tz))
+        pdf = markdown_to_pdf(weekly_summary_markdown(store, today, settings.tz))
         return Response(
             pdf,
             media_type="application/pdf",
             headers={"Content-Disposition": f'inline; filename="baby-summary-{today.isoformat()}.pdf"'},
         )
 
+    @app.get("/export", dependencies=[Depends(require_token)])
     @app.get("/export.csv", dependencies=[Depends(require_token)])
     def export_csv():
         out = io.StringIO()
@@ -178,12 +330,19 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
                  d.get("minutes", ""), d.get("wet", ""), d.get("dirty", ""), d.get("name", ""),
                  d.get("dose_text", ""), d.get("note", ""), e["raw_utterance"], e["confidence"]]
             )
+        today = datetime.now(settings.tz).date().isoformat()
         return Response(
             out.getvalue(),
             media_type="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="baby-events.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="baby-events-{today}.csv"'},
         )
 
+    if settings.on_railway and not settings.persistent:
+        print(
+            "WARNING: no volume is attached, so every redeploy will erase the log. "
+            "Add a Railway volume mounted at /data.",
+            flush=True,
+        )
     return app
 
 

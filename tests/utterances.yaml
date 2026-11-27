@@ -1,0 +1,182 @@
+# 30 sample utterances for the extraction accuracy test (tests/test_extract.py).
+#
+# Each case:
+#   say:    what the speech recognizer heard
+#   now:    the "current time" for the case (defaults to default_now)
+#   recent: events already logged, newest first (same shape the app sends Claude)
+#   expect: the events Claude should record. Only the listed fields are checked;
+#           strings match case-insensitively as substrings.
+
+default_now: "2026-11-24T03:05:00-05:00"   # a Tuesday, 3:05 AM
+
+cases:
+  - id: spec-example
+    say: "fed four ounces left side ten past two"
+    expect:
+      - {type: feed, at: "2026-11-24T02:10:00-05:00", details: {oz: 4, side: L}}
+
+  - id: bottle-no-time
+    say: "bottle 3 ounces"
+    expect:
+      - {type: feed, at: "2026-11-24T03:05:00-05:00", details: {method: bottle, oz: 3}}
+
+  - id: nursed-filler-words
+    say: "uh she just nursed on the right for like fifteen minutes"
+    expect:
+      - {type: feed, at: "2026-11-24T03:05:00-05:00", details: {method: breast, side: R, minutes: 15}}
+
+  - id: wet-relative-time
+    say: "wet diaper twenty minutes ago"
+    expect:
+      - {type: diaper, at: "2026-11-24T02:45:00-05:00", details: {wet: true, dirty: false}}
+
+  - id: poopy-spoken-time
+    say: "poopy diaper at 1 30"
+    expect:
+      - {type: diaper, at: "2026-11-24T01:30:00-05:00", details: {dirty: true, wet: false}}
+
+  - id: diaper-both
+    say: "diaper change wet and dirty"
+    expect:
+      - {type: diaper, at: "2026-11-24T03:05:00-05:00", details: {wet: true, dirty: true}}
+
+  - id: down-before-midnight
+    say: "she went down at 11 30"
+    expect:
+      - {type: sleep_start, at: "2026-11-23T23:30:00-05:00"}
+
+  - id: awake-now
+    say: "she's up"
+    expect:
+      - {type: sleep_end, at: "2026-11-24T03:05:00-05:00"}
+
+  - id: sleep-range
+    say: "slept from 1 to 2 45"
+    expect:
+      - {type: sleep_start, at: "2026-11-24T01:00:00-05:00"}
+      - {type: sleep_end, at: "2026-11-24T02:45:00-05:00"}
+
+  - id: pump-both
+    say: "pumped 5 ounces both sides 20 minutes"
+    expect:
+      - {type: pump, at: "2026-11-24T03:05:00-05:00", details: {side: both, oz: 5, minutes: 20}}
+
+  - id: vitamin
+    say: "gave her vitamin d drops one drop"
+    expect:
+      - {type: med, at: "2026-11-24T03:05:00-05:00", details: {name: "vitamin d"}}
+
+  - id: note-spit-up
+    say: "note she spit up a lot after the feed"
+    expect:
+      - {type: note, at: "2026-11-24T03:05:00-05:00", details: {note: "spit up"}}
+
+  - id: fraction-half-hour-ago
+    say: "fed 2 and a half ounces bottle half an hour ago"
+    expect:
+      - {type: feed, at: "2026-11-24T02:35:00-05:00", details: {method: bottle, oz: 2.5}}
+
+  - id: correct-side
+    say: "no the right side"
+    recent:
+      - {id: 41, type: feed, at: "2026-11-24T02:50:00-05:00", details: {method: breast, side: L, minutes: 10}}
+    expect:
+      - {type: feed, at: "2026-11-24T02:50:00-05:00", replaces_id: 41, details: {method: breast, side: R, minutes: 10}}
+
+  - id: correct-amount
+    say: "actually that was 3 ounces"
+    recent:
+      - {id: 52, type: feed, at: "2026-11-24T02:10:00-05:00", details: {method: bottle, oz: 4}}
+    expect:
+      - {type: feed, at: "2026-11-24T02:10:00-05:00", replaces_id: 52, details: {method: bottle, oz: 3}}
+
+  - id: correct-time
+    say: "sorry that was at 2 not 2 30"
+    recent:
+      - {id: 60, type: diaper, at: "2026-11-24T02:30:00-05:00", details: {wet: true, dirty: false}}
+    expect:
+      - {type: diaper, at: "2026-11-24T02:00:00-05:00", replaces_id: 60, details: {wet: true, dirty: false}}
+
+  - id: same-as-last-time
+    say: "same as last time"
+    recent:
+      - {id: 70, type: feed, at: "2026-11-23T23:55:00-05:00", details: {method: bottle, oz: 4}}
+    expect:
+      - {type: feed, at: "2026-11-24T03:05:00-05:00", replaces_id: null, details: {method: bottle, oz: 4}}
+
+  - id: same-as-before-with-time
+    say: "another bottle same as before at 2 40"
+    recent:
+      - {id: 72, type: note, at: "2026-11-24T00:10:00-05:00", details: {note: "fussy"}}
+      - {id: 71, type: feed, at: "2026-11-23T23:00:00-05:00", details: {method: bottle, oz: 3.5}}
+    expect:
+      - {type: feed, at: "2026-11-24T02:40:00-05:00", replaces_id: null, details: {method: bottle, oz: 3.5}}
+
+  - id: both-sides-started-at
+    say: "nursed both sides about 25 minutes started at 2 30"
+    expect:
+      - {type: feed, at: "2026-11-24T02:30:00-05:00", details: {method: breast, side: both, minutes: 25}}
+
+  - id: two-events-one-breath
+    say: "dirty diaper and then a 4 ounce bottle"
+    expect:
+      - {type: diaper, at: "2026-11-24T03:05:00-05:00", details: {dirty: true}}
+      - {type: feed, at: "2026-11-24T03:05:00-05:00", details: {method: bottle, oz: 4}}
+
+  - id: just-after-midnight
+    say: "fed 3 ounces at 11 45"
+    now: "2026-11-24T00:15:00-05:00"
+    expect:
+      - {type: feed, at: "2026-11-23T23:45:00-05:00", details: {method: bottle, oz: 3}}
+
+  - id: afternoon-nap
+    say: "nap started at 1"
+    now: "2026-11-24T14:20:00-05:00"
+    expect:
+      - {type: sleep_start, at: "2026-11-24T13:00:00-05:00"}
+
+  - id: woke-ten-minutes-ago
+    say: "she woke up ten minutes ago"
+    now: "2026-11-24T14:20:00-05:00"
+    expect:
+      - {type: sleep_end, at: "2026-11-24T14:10:00-05:00"}
+
+  - id: misheard-four
+    say: "um okay so fed for ounces left side"
+    expect:
+      - {type: feed, at: "2026-11-24T03:05:00-05:00", details: {oz: 4, side: L}}
+
+  - id: med-as-said
+    say: "gave tylenol 2.5 mils at 2 am"
+    expect:
+      - {type: med, at: "2026-11-24T02:00:00-05:00", details: {name: "tylenol", dose_text: "2.5"}}
+
+  - id: pump-one-side-relative
+    say: "pumped right side 3 ounces 45 minutes ago"
+    expect:
+      - {type: pump, at: "2026-11-24T02:20:00-05:00", details: {side: R, oz: 3}}
+
+  - id: two-events-two-times
+    say: "wet diaper at 2 fed 2 ounces at 2 15"
+    expect:
+      - {type: diaper, at: "2026-11-24T02:00:00-05:00", details: {wet: true, dirty: false}}
+      - {type: feed, at: "2026-11-24T02:15:00-05:00", details: {method: bottle, oz: 2}}
+
+  - id: note-temperature
+    say: "note temperature was 99.1 under the arm"
+    expect:
+      - {type: note, at: "2026-11-24T03:05:00-05:00", details: {note: "99.1"}}
+
+  - id: correct-older-event
+    say: "the bottle was actually 5 ounces"
+    recent:
+      - {id: 81, type: diaper, at: "2026-11-24T02:55:00-05:00", details: {wet: true, dirty: false}}
+      - {id: 80, type: feed, at: "2026-11-24T02:30:00-05:00", details: {method: bottle, oz: 4}}
+    expect:
+      - {type: feed, at: "2026-11-24T02:30:00-05:00", replaces_id: 80, details: {method: bottle, oz: 5}}
+
+  - id: asleep-hour-ago-awake-now
+    say: "she fell asleep about an hour ago woke up just now"
+    expect:
+      - {type: sleep_start, at: "2026-11-24T02:05:00-05:00"}
+      - {type: sleep_end, at: "2026-11-24T03:05:00-05:00"}

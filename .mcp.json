@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "baby-data": {
+      "command": "uv",
+      "args": ["run", "--directory", "/home/john/fable5/baby_voice_logger", "voice-logger-mcp"]
+    }
+  }
+}

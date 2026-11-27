@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Voice Logger</title>
+<style>
+  :root {
+    --bg: #0b0d10;
+    --surface: #161a20;
+    --text: #e9edf2;
+    --muted: #8a94a3;
+    --accent: #5b9dff;
+    --live: #ff6b5e;
+    --ok: #6fd08c;
+    --warn: #f2b65a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 18px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  main {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 32px 16px 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, a:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+  }
+
+  #talk {
+    width: min(72vw, 300px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 0;
+    background: var(--accent);
+    color: #06101f;
+    font-size: 30px;
+    font-weight: 650;
+    transition: transform 0.08s ease, background 0.15s ease;
+  }
+  #talk:active { transform: scale(0.97); }
+  #talk.listening { background: var(--live); animation: pulse 1.4s ease-in-out infinite; }
+  #talk.busy { background: var(--surface); color: var(--muted); }
+  #talk:disabled { cursor: default; }
+  @keyframes pulse {
+    50% { box-shadow: 0 0 0 22px rgba(255, 107, 94, 0.14); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #talk, #talk.listening { animation: none; transition: none; }
+  }
+
+  #status {
+    min-height: 3.2em;
+    width: 100%;
+    text-align: center;
+    font-size: 24px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  #status.heard { color: var(--muted); }
+  #status.ok { color: var(--ok); }
+  #status.error, #status.unsure { color: var(--warn); }
+
+  #undo {
+    min-height: 56px;
+    padding: 0 28px;
+    border-radius: 28px;
+    border: 2px solid var(--muted);
+    background: transparent;
+    font-size: 20px;
+  }
+  #undo[hidden] { display: block; visibility: hidden; }
+
+  form { display: flex; gap: 8px; width: 100%; }
+  #text {
+    flex: 1;
+    min-width: 0;
+    min-height: 52px;
+    padding: 0 16px;
+    border-radius: 12px;
+    border: 1px solid #2a313c;
+    background: var(--surface);
+  }
+  #text::placeholder { color: var(--muted); }
+  form button {
+    min-height: 52px;
+    padding: 0 20px;
+    border-radius: 12px;
+    border: 0;
+    background: var(--surface);
+  }
+
+  section { width: 100%; }
+  h2 { font-size: 16px; font-weight: 600; color: var(--muted); margin: 8px 0; }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  li {
+    background: var(--surface);
+    border-radius: 10px;
+    padding: 6px 6px 6px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  li .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  li .unsure { color: var(--warn); font-size: 15px; white-space: nowrap; }
+  li button {
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 15px;
+  }
+  li button:hover { color: var(--text); background: #222832; }
+  #empty { color: var(--muted); }
+
+  footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; align-items: center; color: var(--muted); font-size: 16px; }
+  footer a { color: var(--muted); }
+  label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+  input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <button id="talk" type="button">Tap to talk</button>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <button id="undo" type="button" hidden>Undo</button>
+
+  <form id="typed">
+    <input id="text" type="text" autocomplete="off" maxlength="1000"
+           placeholder="Or type it: fed 4 oz at 2:10" aria-label="Type an event">
+    <button type="submit">Log</button>
+  </form>
+
+  <section>
+    <h2>Recent</h2>
+    <ul id="recent"></ul>
+    <div id="empty" hidden>Nothing logged yet.</div>
+  </section>
+
+  <footer>
+    <label><input id="speak" type="checkbox" checked> Read back aloud</label>
+    <a href="/summary.pdf" target="_blank" rel="noopener">Weekly summary</a>
+    <a href="/export.csv">Download CSV</a>
+  </footer>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

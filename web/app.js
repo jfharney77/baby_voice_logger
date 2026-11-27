@@ -10,6 +10,9 @@ const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
 
 const UNDO_SECONDS = 10;
+const IS_IOS =
+  /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
 let busy = false;
 let listening = false;
 let undoTimer = null;
@@ -290,7 +293,9 @@ function toggleListening() {
   const synth = window.speechSynthesis;
   const wasSpeaking = synth && (synth.speaking || synth.pending);
   synth?.cancel();
-  if (wasSpeaking) setTimeout(startSession, 300);
+  // iPhones only allow the microphone to start directly from the tap itself,
+  // so there the start can't be delayed.
+  if (wasSpeaking && !IS_IOS) setTimeout(startSession, 300);
   else startSession();
 }
 
@@ -306,8 +311,12 @@ document.addEventListener("keydown", (event) => {
 
 // ---- startup --------------------------------------------------------------
 
+// Read-back is on by default, except on iPhones and iPads, where the voice
+// stops the microphone from working again after the first log.
+speakBox.checked = !IS_IOS;
 try {
-  speakBox.checked = localStorage.getItem("speak") !== "off";
+  const saved = localStorage.getItem("speak");
+  if (saved) speakBox.checked = saved === "on";
 } catch {}
 speakBox.addEventListener("change", () => {
   try {

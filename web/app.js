@@ -40,9 +40,14 @@ async function api(path, body, method) {
     : { method: method || "GET" };
   let response;
   try {
-    response = await fetch(path, options);
-  } catch {
-    throw new Error("Can't reach the logger. Is it still running?");
+    response = await fetch(path, { ...options, signal: AbortSignal.timeout(45000) });
+  } catch (err) {
+    if (err.name === "TimeoutError") throw new Error("That took too long. Check the connection and try again.");
+    throw new Error("Can't reach the logger. Check the connection and try again.");
+  }
+  if (response.status === 401) {
+    window.location.href = "/login";
+    throw new Error("Signed out. Sign in again.");
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -170,56 +175,92 @@ form.addEventListener("submit", (event) => {
   sendLog(textInput.value);
 });
 
-// ---- speech recognition (desktop Chrome) ---------------------------------
+// ---- speech recognition ----------------------------------------------------
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null;
+// "recognition" says whether this browser supports speech at all. "session" is
+// the one in progress. A fresh session is made for every tap, because some
+// browsers refuse to start the same one twice.
+let recognition = SpeechRecognition ? true : null;
+let session = null;
+let startTimer = null;
+let stopTimer = null;
 
 const MIC_ERRORS = {
-  "not-allowed": "Microphone is blocked. Click the lock icon in the address bar and allow it.",
-  "service-not-allowed": "Microphone is blocked. Click the lock icon in the address bar and allow it.",
-  "audio-capture": "No microphone found. Plug one in or type below.",
+  "not-allowed": "Microphone is blocked. Allow it in the browser's site settings, then reload.",
+  "service-not-allowed": "Microphone is blocked. Allow it in the browser's site settings, then reload.",
+  "audio-capture": "Couldn't use the microphone. Check nothing else is using it, or type below.",
   "no-speech": "Didn't hear anything. Tap and try again.",
   network: "Speech recognition needs an internet connection. Type below instead.",
 };
 
-if (SpeechRecognition) {
-  recognition = new SpeechRecognition();
-  recognition.lang = "en-US";
-  recognition.interimResults = true;
-  recognition.continuous = false;
+function endSession(message) {
+  clearTimeout(startTimer);
+  clearTimeout(stopTimer);
+  if (session) {
+    // Detach first so a late event from the old session can't touch the page.
+    session.onstart = session.onresult = session.onerror = session.onend = null;
+    try {
+      session.abort();
+    } catch {}
+    session = null;
+  }
+  listening = false;
+  if (!busy) setTalk("idle");
+  if (message) setStatus(message, "error");
+}
+
+function startSession() {
+  const current = new SpeechRecognition();
+  current.lang = "en-US";
+  current.interimResults = true;
+  current.continuous = false;
+  session = current;
 
   let finalText = "";
   let failed = false;
 
-  recognition.onstart = () => {
+  current.onstart = () => {
+    clearTimeout(startTimer);
     listening = true;
-    finalText = "";
-    failed = false;
     setTalk("listening");
     setStatus("");
   };
 
-  recognition.onresult = (event) => {
+  current.onresult = (event) => {
     let heard = "";
     for (const result of event.results) heard += result[0].transcript;
     finalText = heard;
     setStatus(`“${heard}”`, "heard");
   };
 
-  recognition.onerror = (event) => {
+  current.onerror = (event) => {
     if (event.error === "aborted") return;
     failed = true;
-    setStatus(MIC_ERRORS[event.error] || "The microphone had a problem. Type below instead.", "error");
+    setStatus(MIC_ERRORS[event.error] || `The microphone had a problem (${event.error}). Type below instead.`, "error");
   };
 
-  recognition.onend = () => {
-    listening = false;
-    setTalk("idle");
+  current.onend = () => {
+    endSession();
     if (!failed && finalText.trim()) sendLog(finalText);
     else if (!failed) setStatus("Didn't hear anything. Tap and try again.", "error");
   };
 
+  try {
+    current.start();
+  } catch (err) {
+    endSession(`The microphone didn't start (${err.name}). Tap to try again.`);
+    return;
+  }
+  // If the browser never reports that it started, don't leave the button stuck.
+  startTimer = setTimeout(() => {
+    if (session === current && !listening) {
+      endSession("The microphone didn't start. Tap to try again, or turn off “Read back aloud”.");
+    }
+  }, 4000);
+}
+
+if (recognition) {
   setTalk("idle");
 } else {
   setTalk("unsupported");
@@ -228,16 +269,29 @@ if (SpeechRecognition) {
 
 function toggleListening() {
   if (!recognition || busy) return;
-  if (listening) {
-    recognition.stop();
-  } else {
-    window.speechSynthesis?.cancel();
+
+  if (listening && session) {
+    // Ask it to finish; if the browser doesn't respond, force the button free.
+    const current = session;
     try {
-      recognition.start();
-    } catch {
-      // start() throws if a session is already starting; ignore.
-    }
+      current.stop();
+    } catch {}
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(() => {
+      if (session === current) endSession("Didn't hear anything. Tap and try again.");
+    }, 2500);
+    return;
   }
+
+  if (session) endSession(); // a session that never started; clear it and begin again
+
+  // The read-back voice and the microphone can't share the audio on some
+  // devices, so silence the voice and give it a moment to let go.
+  const synth = window.speechSynthesis;
+  const wasSpeaking = synth && (synth.speaking || synth.pending);
+  synth?.cancel();
+  if (wasSpeaking) setTimeout(startSession, 300);
+  else startSession();
 }
 
 talk.addEventListener("click", toggleListening);

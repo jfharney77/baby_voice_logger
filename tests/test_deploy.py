@@ -48,9 +48,18 @@ def test_railway_settings(monkeypatch):
     hosted = load_settings()
     assert hosted.on_railway and hosted.host == "0.0.0.0" and not hosted.persistent
 
+    # DB_PATH alone is not enough: with no volume mounted there, the file is erased on redeploy.
+    monkeypatch.setenv("DB_PATH", "/data/events.db")
+    assert not load_settings().persistent
+
     monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", "/data")
+    assert load_settings().persistent
+    monkeypatch.setenv("RAILWAY_VOLUME_MOUNT_PATH", "/app/data")   # volume mounted somewhere else
+    assert not load_settings().persistent
+
+    monkeypatch.delenv("DB_PATH")                                   # no DB_PATH: follow the volume
     hosted = load_settings()
-    assert str(hosted.db_path) == "/data/events.db" and hosted.persistent
+    assert str(hosted.db_path) == "/app/data/events.db" and hosted.persistent
 
 
 def test_login_cookie_is_secure_when_hosted_and_tries_are_limited(tmp_path):

@@ -10,6 +10,20 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# Values typed into a hosting dashboard often pick up stray spaces or quote marks,
+# which a .env file would have ignored. Clean them once, here, for every setting.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith(("RAILWAY_", "VOICE_LOGGER_")) or _name in (
+        "APP_TOKEN", "APP_TZ", "DB_PATH", "HOST", "PORT", "LLM_PROVIDER", "REASONING_EFFORT",
+        "MAX_LOGS_PER_HOUR", "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL",
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+    ):
+        _clean = _value.strip()
+        if len(_clean) >= 2 and _clean[0] == _clean[-1] and _clean[0] in "\"'":
+            _clean = _clean[1:-1].strip()
+        if _clean != _value:
+            os.environ[_name] = _clean
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -22,7 +36,8 @@ class Settings:
     model: str
     effort: str  # how hard the model thinks per request; "default" leaves it to the model
     on_railway: bool = False
-    persistent: bool = True  # False when deployed without a volume, so data dies on redeploy
+    persistent: bool = True  # False when hosted with the database outside a volume, so data dies on redeploy
+    volume: str = ""  # where the host mounted a volume, if it did
     max_logs_per_hour: int = 120  # cost guard on calls to the AI model
     remote_url: str = ""  # laptop only: the deployed app the MCP server and import command talk to
     remote_token: str = ""
@@ -70,7 +85,9 @@ def load_settings() -> Settings:
         model=model,
         effort=(os.environ.get("REASONING_EFFORT") or "low").strip().lower(),
         on_railway=on_railway,
-        persistent=not on_railway or bool(volume) or bool(os.environ.get("DB_PATH")),
+        # Hosted data only survives a redeploy if the database file is inside the mounted volume.
+        persistent=not on_railway or (bool(volume) and db_path.resolve().is_relative_to(Path(volume).resolve())),
+        volume=volume,
         max_logs_per_hour=int(os.environ.get("MAX_LOGS_PER_HOUR") or 120),
         remote_url=(os.environ.get("VOICE_LOGGER_URL") or "").strip().rstrip("/"),
         remote_token=(os.environ.get("VOICE_LOGGER_TOKEN") or "").strip(),

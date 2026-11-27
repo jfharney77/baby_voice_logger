@@ -174,7 +174,12 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
     @app.get("/health")
     def health():
         db.recent_events(settings.db_path, 1)  # fails loudly if the database is unreachable
-        return {"status": "ok", "persistent": settings.persistent}
+        return {
+            "status": "ok",
+            "persistent": settings.persistent,
+            "database": str(settings.db_path),
+            "volume": settings.volume or None,
+        }
 
     @app.get("/login")
     def login_form(request: Request):
@@ -339,8 +344,8 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
 
     if settings.on_railway and not settings.persistent:
         print(
-            "WARNING: no volume is attached, so every redeploy will erase the log. "
-            "Add a Railway volume mounted at /data.",
+            f"WARNING: the database ({settings.db_path}) is not inside a mounted volume "
+            f"(volume: {settings.volume or 'none attached'}), so every redeploy will erase the log.",
             flush=True,
         )
     return app

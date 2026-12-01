@@ -55,6 +55,14 @@ def has_api_key(provider: str) -> bool:
     return any(os.environ.get(name) for name in PROVIDERS[provider][0])
 
 
+def _with_scheme(url: str) -> str:
+    """Accept an address pasted without its https:// prefix."""
+    if url and "://" not in url:
+        local = url.startswith(("localhost", "127.0.0.1"))
+        return ("http://" if local else "https://") + url
+    return url
+
+
 def load_settings() -> Settings:
     # LLM_PROVIDER picks the AI service. If it is unset, use the first one
     # that has a key, in the order above (Claude when none do).
@@ -89,7 +97,7 @@ def load_settings() -> Settings:
         persistent=not on_railway or (bool(volume) and db_path.resolve().is_relative_to(Path(volume).resolve())),
         volume=volume,
         max_logs_per_hour=int(os.environ.get("MAX_LOGS_PER_HOUR") or 120),
-        remote_url=(os.environ.get("VOICE_LOGGER_URL") or "").strip().rstrip("/"),
+        remote_url=_with_scheme((os.environ.get("VOICE_LOGGER_URL") or "").strip().rstrip("/")),
         remote_token=(os.environ.get("VOICE_LOGGER_TOKEN") or "").strip(),
     )
 

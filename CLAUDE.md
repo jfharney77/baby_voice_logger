@@ -14,9 +14,9 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
   volume. Data surviving a redeploy has been confirmed.
 - **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server
   at the hosted app.
-- **Unconfirmed:** record-and-upload mode on a real iPhone (built because iPhone Safari's speech
-  recognition only hears the first session per page load).
-- **Not done yet:** setting a Railway spending limit.
+- **Confirmed on an iPhone (2026-12-01):** record-and-upload mode, built because iPhone Safari's
+  speech recognition only hears the first session per page load.
+- **Spending limits:** set on both the OpenRouter key and Railway.
 - **Not built:** any fine-tuning.
 - **Data volume:** very small so far, a handful of real entries. The app has not yet been used for a
   full night.

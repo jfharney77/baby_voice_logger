@@ -12,18 +12,23 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
   health check, import command, phone home-screen files.
 - **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
   volume. Data surviving a redeploy has been confirmed.
-- **Unconfirmed:** the iPhone Safari fix (read-back voice off by default there) has been pushed but
-  not yet reported as working.
-- **Not done yet:** importing the laptop's log into the hosted app, pointing Claude Desktop's MCP
-  server at the hosted app, setting a Railway spending limit.
-- **Not built:** the audio-upload fallback for browsers without speech recognition; any fine-tuning.
+- **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server
+  at the hosted app.
+- **Unconfirmed:** record-and-upload mode on a real iPhone (built because iPhone Safari's speech
+  recognition only hears the first session per page load).
+- **Not done yet:** setting a Railway spending limit.
+- **Not built:** any fine-tuning.
 - **Data volume:** very small so far, a handful of real entries. The app has not yet been used for a
   full night.
 
 ## How a voice log becomes an event
 
-1. **Speech to text** happens in the browser (Web Speech API). The server never receives audio,
-   only the transcript. Typed text takes the same path.
+1. **Speech to text** happens in one of two places. In desktop Chrome the browser does it (Web
+   Speech API) and the server only receives the transcript. On iPhones, and browsers without speech
+   recognition, the page records the audio and `POST /transcribe` (`api/transcribe.py`) turns it into
+   text with a speech-to-text model (`openai/gpt-4o-mini-transcribe` through OpenRouter by default,
+   `TRANSCRIBE_MODEL` to change). The audio is not stored. `?mic=record` or `?mic=browser` on the
+   address forces a mode; `?debug=1` lists each microphone step on the page. Typed text skips this step.
 2. **`POST /log`** sends the transcript to one LLM call (`api/extract.py`) with:
    - a fixed system prompt (`SYSTEM_PROMPT`) holding the event types, time rules, and correction rules;
    - a user message with the current time in the household timezone, the 5 most recently logged
@@ -81,7 +86,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - **Confidence:** the model's own 0 to 1 score per event. Below 0.7 the page shows "Not sure I got that".
 - **Hand-written test set:** `tests/utterances.yaml`, 30 cases with a fixed "now", optional prior
   events, and expected events. `tests/test_extract.py` scores any configured provider against it.
-- **Not recorded:** audio; the context sent to the model (the "current time" and the 5 recent events
+- **Not recorded:** audio (in record-and-upload mode it passes through the server but is not kept); the context sent to the model (the "current time" and the 5 recent events
   are not stored with the utterance, though they can be approximately rebuilt from `created_at` and
   row order); utterances the model failed on or that produced no events; which model, prompt
   version, or effort level produced each row; latency per call.
@@ -112,9 +117,10 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
   `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`)
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
 - `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
+- `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)
 - `api/db.py`: SQLite storage
 - `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`,
-  `/api/notes`, `/api/import`, `/summary.pdf`, `/export`) and the read-back line
+  `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
@@ -168,5 +174,7 @@ About 2,000 lines of code.
   models there reject it.
 - The MCP server is on `mcp` 2.x (`MCPServer`, not `FastMCP`). Raise `ToolError` for bad arguments;
   any other exception reaches Claude as a generic message. It must never print to stdout.
-- iPhone Safari: the read-back voice stops speech recognition from starting again, and the
-  microphone can only be started directly from a tap. Read-back defaults to off there.
+- iPhone Safari: a second speech-recognition session in the same page load opens the microphone
+  but never hears speech, so iPhones use record-and-upload instead. The microphone can only be
+  started directly from a tap. Read-back defaults to off there.
+- A recorded log makes two paid calls (transcribe, then extract), each with its own hourly limit.

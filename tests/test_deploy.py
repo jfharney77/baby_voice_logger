@@ -130,3 +130,38 @@ def test_mcp_server_reads_through_the_hosted_app(tmp_path):
 
     with pytest.raises(StoreError, match="rejected the token"):
         RemoteStore("http://testserver", "nope", client=web).query()
+
+
+def test_recording_is_transcribed(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    seen = {}
+
+    def fake_transcriber(audio, content_type, *, provider):
+        seen.update(size=len(audio), content_type=content_type, provider=provider)
+        return "fed 4 ounces"
+
+    app = create_app(settings_for(tmp_path, max_logs_per_hour=2), extractor=fake_extractor, transcriber=fake_transcriber)
+    client = TestClient(app)
+    audio = b"\x00" * 5000
+
+    assert client.post("/transcribe", content=audio, headers={"Content-Type": "audio/mp4"}).status_code == 401
+    headers = {**AUTH, "Content-Type": "audio/mp4"}
+    response = client.post("/transcribe", content=audio, headers=headers)
+    assert response.status_code == 200 and response.json() == {"text": "fed 4 ounces"}
+    assert seen == {"size": 5000, "content_type": "audio/mp4", "provider": "openrouter"}
+
+    # A clip too short to hold speech is turned away without a paid call.
+    assert client.post("/transcribe", content=b"\x00" * 10, headers=headers).status_code == 422
+    assert client.post("/transcribe", content=b"\x00" * (5 * 1024 * 1024), headers=headers).status_code == 413
+    # Transcriptions have their own hourly limit, so a recorded log doesn't count twice.
+    assert client.post("/transcribe", content=audio, headers=headers).status_code == 200
+    assert client.post("/transcribe", content=audio, headers=headers).status_code == 429
+    assert client.post("/log", json={"text": "fed 4 ounces"}, headers=AUTH).status_code == 200
+
+
+def test_recording_needs_a_key_that_can_transcribe(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    client = TestClient(create_app(settings_for(tmp_path)))
+    response = client.post("/transcribe", content=b"\x00" * 5000, headers={**AUTH, "Content-Type": "audio/mp4"})
+    assert response.status_code == 501

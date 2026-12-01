@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
@@ -23,6 +24,7 @@ from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
 from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
+from .transcribe import MAX_BYTES, transcribe, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
 # builds that install the package somewhere else.
@@ -128,7 +130,7 @@ class SlidingLimit:
             self._recent(key).append(time.monotonic())
 
 
-def create_app(settings: Settings | None = None, extractor=extract_events) -> FastAPI:
+def create_app(settings: Settings | None = None, extractor=extract_events, transcriber=transcribe) -> FastAPI:
     settings = settings or load_settings()
     exposed = settings.on_railway or settings.host not in ("127.0.0.1", "localhost", "::1")
     if exposed and not settings.app_token:
@@ -141,6 +143,7 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
     app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None)
     login_failures = SlidingLimit(LOGIN_TRIES, LOGIN_WINDOW)
     model_calls = SlidingLimit(settings.max_logs_per_hour, 3600)
+    transcriptions = SlidingLimit(settings.max_logs_per_hour, 3600)  # a recorded log is one of each
 
     def token_ok(given: str) -> bool:
         return hmac.compare_digest(given.encode(), settings.app_token.encode())
@@ -259,6 +262,32 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
             "summary": f"Corrected: {summary}" if corrected else summary,
             "unsure": any(e["unsure"] for e in saved),
         }
+
+    @app.post("/transcribe", dependencies=[Depends(require_token)])
+    async def transcribe_audio(request: Request):
+        """Turn an uploaded recording into text. The page then sends that text to /log."""
+        provider = transcription_provider(settings.provider)
+        if provider is None:
+            raise HTTPException(501, "Recording needs an OpenRouter or OpenAI key on the server. Type below instead.")
+        if int(request.headers.get("content-length") or 0) > MAX_BYTES:
+            raise HTTPException(413, "That recording is too long. Keep it under a minute.")
+        audio = await request.body()
+        if len(audio) > MAX_BYTES:
+            raise HTTPException(413, "That recording is too long. Keep it under a minute.")
+        if len(audio) < 1000:
+            raise HTTPException(422, "Didn't hear anything. Tap and try again.")
+        if transcriptions.full():
+            raise HTTPException(429, f"Hourly limit of {settings.max_logs_per_hour} logs reached. Try again later.")
+        transcriptions.hit()
+        try:
+            text = await run_in_threadpool(
+                transcriber, audio, request.headers.get("content-type", ""), provider=provider
+            )
+        except ProviderError as err:
+            raise HTTPException(err.status, str(err))
+        if not text:
+            raise HTTPException(422, "Didn't hear anything. Tap and try again.")
+        return {"text": text}
 
     @app.post("/undo", dependencies=[Depends(require_token)])
     def undo(body: UndoRequest):

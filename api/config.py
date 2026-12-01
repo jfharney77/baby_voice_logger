@@ -15,7 +15,7 @@ load_dotenv(ROOT / ".env")
 for _name, _value in list(os.environ.items()):
     if _name.startswith(("RAILWAY_", "VOICE_LOGGER_")) or _name in (
         "APP_TOKEN", "APP_TZ", "DB_PATH", "HOST", "PORT", "LLM_PROVIDER", "REASONING_EFFORT",
-        "MAX_LOGS_PER_HOUR", "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL",
+        "MAX_LOGS_PER_HOUR", "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL", "TRANSCRIBE_MODEL",
         "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
     ):
         _clean = _value.strip()

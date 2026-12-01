@@ -10,7 +10,7 @@ const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
 
 const UNDO_SECONDS = 10;
-const APP_VERSION = "2026-11-30a"; // shown in debug mode, to tell which copy a phone has loaded
+const APP_VERSION = "2026-11-30b"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
@@ -39,9 +39,13 @@ function setTalk(state) {
 }
 
 async function api(path, body, method) {
-  const options = body
-    ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-    : { method: method || "GET" };
+  let options = { method: method || "GET" };
+  if (body instanceof Blob) {
+    // A recording: sent as it is, labelled with its audio type.
+    options = { method: "POST", headers: { "Content-Type": body.type }, body };
+  } else if (body) {
+    options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  }
   let response;
   try {
     response = await fetch(path, { ...options, signal: AbortSignal.timeout(45000) });
@@ -206,6 +210,7 @@ const debugStarted = Date.now();
 if (DEBUG) {
   debugEl.hidden = false;
   debugEl.textContent = `page ${APP_VERSION}`;
+  setTimeout(() => trace(USE_RECORDER ? "microphone: record and upload" : "microphone: browser speech recognition"), 0);
 }
 function trace(step) {
   if (!DEBUG) return;
@@ -293,16 +298,198 @@ function startSession() {
   }, 4000);
 }
 
+// ---- recording and uploading ---------------------------------------------
+//
+// iPhones only manage one speech-recognition session per page load, so there
+// the page records the audio itself and the server turns it into text. The
+// address can force either way for testing: ?mic=record or ?mic=browser.
+
+const CAN_RECORD = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const MIC_CHOICE = new URLSearchParams(location.search).get("mic");
+const USE_RECORDER =
+  CAN_RECORD && (MIC_CHOICE === "record" || (MIC_CHOICE !== "browser" && (IS_IOS || !SpeechRecognition)));
+if (USE_RECORDER) recognition = true;
+
+const MAX_RECORDING_MS = 30000; // nobody's log is longer than this
+const NO_SPEECH_MS = 8000; // give up if nothing is said for this long
+const QUIET_MS = 1600; // a pause this long after speech means "done"
+
+let audioContext = null;
+let recording = null; // the recording in progress, if any
+let starting = false;
+
+const GET_MIC_ERRORS = {
+  NotAllowedError: "Microphone is blocked. Allow it in the browser's site settings, then reload.",
+  NotFoundError: "No microphone found. Type below instead.",
+  NotReadableError: "Couldn't use the microphone. Check nothing else is using it, or type below.",
+};
+
+async function startRecording() {
+  starting = true;
+  trace("recording requested");
+  // The sound meter has to be created during the tap itself or iPhones keep it switched off.
+  try {
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    audioContext.resume();
+  } catch {
+    audioContext = null;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    starting = false;
+    trace(`microphone refused: ${err.name}`);
+    setStatus(GET_MIC_ERRORS[err.name] || `The microphone didn't start (${err.name}). Type below instead.`, "error");
+    return;
+  }
+
+  const type = ["audio/mp4", "audio/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+  const current = { stream, chunks: [], discard: null, timers: [], meter: null };
+  try {
+    current.recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  } catch (err) {
+    starting = false;
+    stream.getTracks().forEach((track) => track.stop());
+    trace(`recorder failed: ${err.name}`);
+    setStatus(`Recording didn't start (${err.name}). Type below instead.`, "error");
+    return;
+  }
+  current.recorder.ondataavailable = (event) => {
+    if (event.data.size) current.chunks.push(event.data);
+  };
+  current.recorder.onstop = () => finishRecording(current);
+  current.recorder.start();
+  recording = current;
+  starting = false;
+  listening = true;
+  setTalk("listening");
+  setStatus("");
+  trace(`recording as ${current.recorder.mimeType || "default type"}`);
+
+  current.timers.push(setTimeout(() => stopRecording("time limit"), MAX_RECORDING_MS));
+  watchForSilence(current);
+}
+
+// Stop by itself once the speaker pauses, so a log takes one tap, not two.
+function watchForSilence(current) {
+  if (!audioContext || audioContext.state !== "running") {
+    trace("no sound meter; tap again to stop");
+    return;
+  }
+  let source, analyser;
+  try {
+    source = audioContext.createMediaStreamSource(current.stream);
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+  } catch {
+    trace("no sound meter; tap again to stop");
+    return;
+  }
+  const samples = new Uint8Array(analyser.fftSize);
+  const began = Date.now();
+  let floor = null; // how loud the room is with nobody talking
+  let spokeAt = null;
+  let quietSince = null;
+  let peak = 0;
+
+  current.meter = setInterval(() => {
+    analyser.getByteTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
+    const level = Math.sqrt(sum / samples.length);
+    const now = Date.now();
+    peak = Math.max(peak, level);
+
+    if (now - began < 300) {
+      floor = floor === null ? level : Math.max(floor, level);
+      return;
+    }
+    const loud = Math.max(0.02, (floor || 0) * 3);
+    if (level > loud) {
+      if (spokeAt === null) trace(`speech detected (level ${level.toFixed(3)})`);
+      spokeAt = now;
+      quietSince = null;
+    } else if (spokeAt !== null) {
+      quietSince ??= now;
+      if (now - quietSince > QUIET_MS) stopRecording("pause");
+    } else if (now - began > NO_SPEECH_MS) {
+      trace(`nothing heard (peak ${peak.toFixed(3)})`);
+      current.discard = "Didn't hear anything. Tap and try again.";
+      stopRecording("silence");
+    }
+  }, 100);
+  current.source = source;
+}
+
+function stopRecording(why) {
+  const current = recording;
+  if (!current || current.recorder.state === "inactive") return;
+  trace(`stopping (${why})`);
+  try {
+    current.recorder.stop();
+  } catch {
+    finishRecording(current);
+  }
+}
+
+async function finishRecording(current) {
+  if (recording !== current) return;
+  recording = null;
+  listening = false;
+  current.timers.forEach(clearTimeout);
+  clearInterval(current.meter);
+  try {
+    current.source?.disconnect();
+  } catch {}
+  // Release the microphone, so the phone's "recording" indicator goes away.
+  current.stream.getTracks().forEach((track) => track.stop());
+
+  const audio = new Blob(current.chunks, { type: current.recorder.mimeType || current.chunks[0]?.type || "" });
+  trace(`recorded ${Math.round(audio.size / 1024)} KB`);
+  if (current.discard || !audio.size) {
+    setTalk("idle");
+    setStatus(current.discard || "Didn't hear anything. Tap and try again.", "error");
+    return;
+  }
+
+  busy = true;
+  setTalk("busy");
+  setStatus("Listening back…", "heard");
+  let text = "";
+  try {
+    ({ text } = await api("/transcribe", audio));
+    trace(`transcribed ${text.length} characters`);
+  } catch (err) {
+    trace("transcription failed");
+    setStatus(err.message, "error");
+  } finally {
+    busy = false;
+    setTalk("idle");
+  }
+  if (text) sendLog(text);
+}
+
 if (recognition) {
   setTalk("idle");
 } else {
   setTalk("unsupported");
-  setStatus("This browser can't do speech recognition. Use Chrome, or type below.", "error");
+  setStatus("This browser can't use the microphone here. Use Chrome, or type below.", "error");
 }
 
 function toggleListening() {
   trace(`tap (busy ${busy}, listening ${listening}, read-back ${speakBox.checked})`);
   if (!recognition || busy) return;
+
+  if (USE_RECORDER) {
+    if (starting) return;
+    if (recording) return stopRecording("tap");
+    window.speechSynthesis?.cancel();
+    startRecording();
+    return;
+  }
 
   if (listening && session) {
     // Ask it to finish; if the browser doesn't respond, force the button free.

@@ -10,6 +10,7 @@ const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
 
 const UNDO_SECONDS = 10;
+const APP_VERSION = "2026-11-30a"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
@@ -197,15 +198,35 @@ const MIC_ERRORS = {
   network: "Speech recognition needs an internet connection. Type below instead.",
 };
 
-function endSession(message) {
+// With ?debug=1 on the address, each microphone step is listed on the page, so a
+// phone problem can be read off the screen.
+const debugEl = document.getElementById("debug");
+const DEBUG = new URLSearchParams(location.search).has("debug");
+const debugStarted = Date.now();
+if (DEBUG) {
+  debugEl.hidden = false;
+  debugEl.textContent = `page ${APP_VERSION}`;
+}
+function trace(step) {
+  if (!DEBUG) return;
+  debugEl.textContent += `\n${((Date.now() - debugStarted) / 1000).toFixed(1)}s ${step}`;
+}
+
+function endSession(message, alreadyEnded = false) {
   clearTimeout(startTimer);
   clearTimeout(stopTimer);
   if (session) {
     // Detach first so a late event from the old session can't touch the page.
     session.onstart = session.onresult = session.onerror = session.onend = null;
-    try {
-      session.abort();
-    } catch {}
+    session.onaudiostart = session.onspeechstart = null;
+    // Only cancel a session that is still running. Cancelling one that has
+    // already finished can leave the next one deaf on iPhones.
+    if (!alreadyEnded) {
+      trace("abort");
+      try {
+        session.abort();
+      } catch {}
+    }
     session = null;
   }
   listening = false;
@@ -223,7 +244,11 @@ function startSession() {
   let finalText = "";
   let failed = false;
 
+  current.onaudiostart = () => trace("microphone open");
+  current.onspeechstart = () => trace("speech detected");
+
   current.onstart = () => {
+    trace("started");
     clearTimeout(startTimer);
     listening = true;
     setTalk("listening");
@@ -234,24 +259,29 @@ function startSession() {
     let heard = "";
     for (const result of event.results) heard += result[0].transcript;
     finalText = heard;
+    trace(`heard ${heard.length} characters`);
     setStatus(`“${heard}”`, "heard");
   };
 
   current.onerror = (event) => {
+    trace(`error: ${event.error}`);
     if (event.error === "aborted") return;
     failed = true;
     setStatus(MIC_ERRORS[event.error] || `The microphone had a problem (${event.error}). Type below instead.`, "error");
   };
 
   current.onend = () => {
-    endSession();
+    trace("ended");
+    endSession(null, true);
     if (!failed && finalText.trim()) sendLog(finalText);
     else if (!failed) setStatus("Didn't hear anything. Tap and try again.", "error");
   };
 
   try {
+    trace("start requested");
     current.start();
   } catch (err) {
+    trace(`start threw ${err.name}`);
     endSession(`The microphone didn't start (${err.name}). Tap to try again.`);
     return;
   }
@@ -271,6 +301,7 @@ if (recognition) {
 }
 
 function toggleListening() {
+  trace(`tap (busy ${busy}, listening ${listening}, read-back ${speakBox.checked})`);
   if (!recognition || busy) return;
 
   if (listening && session) {

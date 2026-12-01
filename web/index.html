@@ -139,6 +139,7 @@
   footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; align-items: center; color: var(--muted); font-size: 16px; }
   footer a { color: var(--muted); }
   label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+  #debug { width: 100%; margin: 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
   input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
 </style>
 </head>
@@ -167,6 +168,8 @@
     <a href="/summary.pdf" target="_blank" rel="noopener">Weekly summary</a>
     <a href="/export.csv">Download CSV</a>
   </footer>
+
+  <pre id="debug" hidden></pre>
 </main>
 <script src="/app.js"></script>
 </body>

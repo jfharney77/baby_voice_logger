@@ -219,15 +219,18 @@ def create_app(settings: Settings | None = None, extractor=extract_events) -> Fa
 
     # ---- the page ---------------------------------------------------------------
 
+    # Phones hold on to old copies of the page; make them check for a new one every time.
+    NO_CACHE = {"Cache-Control": "no-cache"}
+
     @app.get("/")
     def index(request: Request):
         if not logged_in(request):
             return RedirectResponse("/login", status_code=303)
-        return FileResponse(WEB / "index.html")
+        return FileResponse(WEB / "index.html", headers=NO_CACHE)
 
     @app.get("/app.js", dependencies=[Depends(require_token)])
     def app_js():
-        return FileResponse(WEB / "app.js", media_type="text/javascript")
+        return FileResponse(WEB / "app.js", media_type="text/javascript", headers=NO_CACHE)
 
     @app.post("/log", dependencies=[Depends(require_token)])
     def log(body: LogRequest):

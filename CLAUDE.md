@@ -1,52 +1,172 @@
 # Voice Logger
 
-Speak a baby-care event ("fed 4 ounces, left side, 2:10"), get a structured log in SQLite.
-The full spec is `03-voice-logger-SPEC.md`. Weekends 1 and 2 are built. Weekend 3's code is built (login, health check, import, hosted MCP mode,
-home-screen files); the Railway project itself is created by hand in Railway's dashboard.
-Not built: the audio-upload fallback for phones whose browser lacks speech recognition.
+A webpage with one big button for logging baby care by voice. A caregiver says "fed 4 ounces,
+left side, 2:10"; the app turns the sentence into structured events, stores them in SQLite, and
+exposes them to Claude through an MCP server for questions like "is she sleeping longer this week?".
+One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
+
+## Status (2026-11-30)
+
+- **Built and working:** voice and typed logging, undo, spoken corrections, per-entry delete,
+  low-confidence warning, CSV export, weekly summary (markdown and PDF), MCP server, login,
+  health check, import command, phone home-screen files.
+- **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
+  volume. Data surviving a redeploy has been confirmed.
+- **Unconfirmed:** the iPhone Safari fix (read-back voice off by default there) has been pushed but
+  not yet reported as working.
+- **Not done yet:** importing the laptop's log into the hosted app, pointing Claude Desktop's MCP
+  server at the hosted app, setting a Railway spending limit.
+- **Not built:** the audio-upload fallback for browsers without speech recognition; any fine-tuning.
+- **Data volume:** very small so far, a handful of real entries. The app has not yet been used for a
+  full night.
+
+## How a voice log becomes an event
+
+1. **Speech to text** happens in the browser (Web Speech API). The server never receives audio,
+   only the transcript. Typed text takes the same path.
+2. **`POST /log`** sends the transcript to one LLM call (`api/extract.py`) with:
+   - a fixed system prompt (`SYSTEM_PROMPT`) holding the event types, time rules, and correction rules;
+   - a user message with the current time in the household timezone, the 5 most recently logged
+     events as JSON (with ids), and the utterance;
+   - one tool, `record_event(events: Event[])`, whose JSON schema is in `api/schema.py`.
+3. **Validation:** the tool arguments are checked with Pydantic (`ExtractedEvent`). Invalid output is
+   rejected with a message to the user; nothing is saved.
+4. **Storage:** valid events are written to SQLite and a short read-back line is returned
+   ("Bottle, 4 oz, 2:10 AM"). An Undo button is offered for 10 seconds.
+
+The model is the only non-deterministic step. Everything after it (statistics, summary, MCP tools)
+is plain code over the stored events.
+
+### Event schema
+
+What the model returns, per event (flat fields; unused ones are omitted):
+
+- `type`: `feed`, `diaper`, `sleep_start`, `sleep_end`, `pump`, `med`, or `note`
+- `at`: ISO 8601 time with UTC offset
+- `confidence`: 0 to 1
+- `replaces_id`: only for corrections, the id of the recent event being replaced
+- `method` (`breast`/`bottle`), `side` (`L`/`R`/`both`), `oz`, `minutes`, `wet`, `dirty`,
+  `med_name`, `dose_text`, `note`
+
+What is stored, per row in the `events` table: `id`, `batch_id` (one per utterance), `type`, `at`,
+`at_utc`, `details` (JSON, the nested form of the fields above), `raw_utterance` (the transcript
+exactly as heard), `confidence`, `replaces_id`, `created_at`, `deleted_at`.
+
+### Providers and measured results
+
+- Three interchangeable providers: Anthropic, OpenAI, OpenRouter. One prompt and one tool schema
+  serve all three. The live deployment uses OpenRouter with `openai/gpt-5-mini`.
+- `REASONING_EFFORT` controls how much the model thinks per request (default `low`).
+- **Accuracy:** 30 of 30 on `tests/utterances.yaml` with `openai/gpt-5-mini` at `low` effort. That set
+  was written by hand alongside the prompt, so it is not an independent measure. No other model has
+  been run against it.
+- **Latency:** the spec's target is under 3 seconds from voice to confirmation. Timed calls (two
+  sentences per setting): about 9 to 13 seconds at default effort, 2.8 and 4.0 seconds at `low`,
+  1.3 and 1.4 seconds at `minimal`. At `minimal`, one of the two came back wrong (an amount was
+  dropped and a duration invented). So the current setup is right at the target, and the faster
+  setting is not accurate enough.
+- **Cost guard:** at most `MAX_LOGS_PER_HOUR` model calls (default 120).
+
+## Data that exists, for evaluation or training
+
+Facts about what the app records today, relevant to any fine-tuning or evaluation work:
+
+- **Input and output pairs:** every saved event keeps `raw_utterance` next to the structured result,
+  and `batch_id` groups the events one utterance produced.
+- **Human correction signal:** a spoken correction ("no, the right side") inserts a new event with
+  `replaces_id` pointing at the one it fixes; the old row is kept with `deleted_at` set. Undo and the
+  Delete button also set `deleted_at` instead of removing rows. So the database retains what the
+  model first produced and what the caregiver changed it to. A deleted row does not say why it was
+  deleted (wrong extraction, misheard speech, or a change of mind).
+- **Confidence:** the model's own 0 to 1 score per event. Below 0.7 the page shows "Not sure I got that".
+- **Hand-written test set:** `tests/utterances.yaml`, 30 cases with a fixed "now", optional prior
+  events, and expected events. `tests/test_extract.py` scores any configured provider against it.
+- **Not recorded:** audio; the context sent to the model (the "current time" and the 5 recent events
+  are not stored with the utterance, though they can be approximately rebuilt from `created_at` and
+  row order); utterances the model failed on or that produced no events; which model, prompt
+  version, or effort level produced each row; latency per call.
+- **Where the data lives:** real entries are in SQLite on the Railway volume (reachable through
+  `GET /api/events` with the token, or the CSV export). The laptop has its own separate file under
+  `data/`. Both are git-ignored and must stay out of the public repo.
+- **Speech recognition errors are upstream of the model:** mishearings such as "Spread 8 oz" for a
+  feed, or "for ounces" for "four ounces", come from the browser's speech-to-text. The prompt
+  handles some sound-alikes; the transcript is all the model sees.
 
 ## Commands
 
-- Run the app: `uv run voice-logger`, then open http://localhost:8000 in Chrome
-- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py` (plain `uv run pytest` also runs the paid accuracy test when a key is set)
+- Run the app locally: `uv run voice-logger`, then open http://localhost:8000 in Chrome
+- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py`
+  (plain `uv run pytest` also runs the paid accuracy test when a key is set)
+- Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
+  `uv run pytest tests/test_extract.py -s`
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
-- Copy the laptop log to the hosted app (needs `VOICE_LOGGER_URL` and `VOICE_LOGGER_TOKEN`): `uv run voice-logger-import`
+- Copy the laptop log to the hosted app (needs `VOICE_LOGGER_URL` and `VOICE_LOGGER_TOKEN`):
+  `uv run voice-logger-import`
 - MCP server over stdio (Claude Code starts it from `.mcp.json`): `uv run voice-logger-mcp`
-- Extraction accuracy on the 30 utterances (calls the configured provider, needs its API key): `uv run pytest tests/test_extract.py -s`
 
 ## Layout
 
-- `api/config.py`: settings from environment variables or `.env` (`PORT`, `HOST`, `DB_PATH`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, `LLM_PROVIDER`, `CLAUDE_MODEL`, `OPENAI_MODEL`, `OPENROUTER_MODEL`, `REASONING_EFFORT`, `MAX_LOGS_PER_HOUR`, `VOICE_LOGGER_URL`, `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`)
+- `api/config.py`: settings from environment variables or `.env` (`PORT`, `HOST`, `DB_PATH`,
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, `LLM_PROVIDER`, `CLAUDE_MODEL`,
+  `OPENAI_MODEL`, `OPENROUTER_MODEL`, `REASONING_EFFORT`, `MAX_LOGS_PER_HOUR`, `VOICE_LOGGER_URL`,
+  `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`)
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
-- `api/extract.py`: the Claude, OpenAI and OpenRouter calls and their shared system prompt
+- `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
 - `api/db.py`: SQLite storage
-- `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`) and the read-back summary
-- `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats, summary and MCP server read through one of these
-- `api/importer.py`: the import command
-- `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
+- `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`,
+  `/api/notes`, `/api/import`, `/summary.pdf`, `/export`) and the read-back line
+- `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
+  summary and MCP server read through one of these
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
 - `api/summary.py`: weekly summary markdown and its PDF
-- `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`, `compare_weeks`, `add_note`) and the `baby://summary/this-week` resource
+- `api/importer.py`: the import command
+- `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
+- `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
+  `compare_weeks`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 
+Stack: Python 3.13, `uv`, FastAPI, SQLite, Pydantic, the `anthropic` and `openai` SDKs, `mcp` 2.x.
+About 2,000 lines of code.
+
 ## Hosting on Railway
 
-- There is no `railway.json`: Railway deprecated config-as-code and new services cannot use it. The start command is auto-detected from `main.py`; the health check path (`/health`) is set in the service's settings.
-- `APP_TOKEN` is required when hosted; the app refuses to start without it. Only `/health`, `/login`, the manifest and the icons are open.
-- The database must live on the volume (`DB_PATH=/data/events.db`, volume mounted at `/data`), or every redeploy erases it. `/health` reports `"persistent": false` when it does not.
-- Secrets go in Railway's Variables tab, never in a committed file. The repo is public.
+- There is no `railway.json`: Railway deprecated config-as-code and new services cannot use it.
+  The start command is auto-detected from `main.py`; the health check path (`/health`) is set in the
+  service's settings.
+- `APP_TOKEN` is required when hosted; the app refuses to start without it. Only `/health`,
+  `/login`, the manifest and the icons are open.
+- The database must be inside the volume (mounted at `/data`). Leave `DB_PATH` unset, or set it to
+  the absolute path `/data/events.db`; a relative path lands on the container's temporary disk and
+  is erased on every redeploy. `/health` reports the database path, the volume path, and
+  `"persistent": false` when the file is outside the volume.
+- Every push to `main` redeploys. Secrets go in Railway's Variables tab, never in a committed file.
+  The repo is public.
+
+## Constraints
+
+- **No medical interpretation.** Summaries and MCP answers report numbers and patterns only, never
+  whether something is normal or concerning.
+- **Meds are logged only as said.** Never suggest, convert, or calculate a dose.
+- **Privacy.** This is one family's data about an infant. It stays in the household's own database;
+  nothing real goes into the repo, test files, or examples.
+- **Push-to-talk only.** No always-listening mode.
+- **Plain frontend.** HTML and JavaScript with no build step.
 
 ## Rules that are easy to break
 
-- Meds are logged only as said. Never suggest, convert, or calculate a dose.
-- Summaries report numbers and patterns only, never whether something is normal or concerning.
 - Undo and corrections are soft deletes (`deleted_at`). A correction inserts a new event with
   `replaces_id` and hides the old one; undoing the correction brings the old one back.
-- Claude returns flat fields; `ExtractedEvent.details()` nests them into the stored `details` object.
-- Sleep is a `sleep_start` paired with the next `sleep_end`; unpaired logs and stretches over 16 hours are left out of sleep numbers. A night is sleeps beginning 6 PM to 6 AM.
-- The MCP server is on `mcp` 2.x (`MCPServer`, not `FastMCP`). Raise `ToolError` for bad arguments; any other exception reaches Claude as a generic message.
-- The MCP server must never print to stdout; stdio is its transport.
+- The model returns flat fields; `ExtractedEvent.details()` nests them into the stored `details` object.
+- Sleep is a `sleep_start` paired with the next `sleep_end`; unpaired logs and stretches over 16
+  hours are left out of sleep numbers. A night is sleeps beginning 6 PM to 6 AM.
 - Event times are stored in `APP_TZ` with a UTC offset, plus `at_utc` for sorting.
-- Claude Opus 5.5 rejects forced `tool_choice`, so the prompt asks for the tool call and the code checks one came back. The OpenAI path forces the call; the OpenRouter path does not, because some models there reject it.
-- All providers share one prompt and one tool schema; a change to either needs the accuracy test re-run on each provider in use.
+- All providers share one prompt and one tool schema; a change to either needs the accuracy test
+  re-run on each provider in use.
+- Claude Opus 5.5 rejects forced `tool_choice`, so the prompt asks for the tool call and the code
+  checks one came back. The OpenAI path forces the call; the OpenRouter path does not, because some
+  models there reject it.
+- The MCP server is on `mcp` 2.x (`MCPServer`, not `FastMCP`). Raise `ToolError` for bad arguments;
+  any other exception reaches Claude as a generic message. It must never print to stdout.
+- iPhone Safari: the read-back voice stops speech recognition from starting again, and the
+  microphone can only be started directly from a tap. Read-back defaults to off there.

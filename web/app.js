@@ -124,7 +124,8 @@ function showUndo(action) {
   }, 1000);
 }
 
-async function sendLog(text) {
+// source tells the server how the text was captured: "speech", "recording" or "typed".
+async function sendLog(text, source) {
   text = text.trim();
   if (!text || busy) return;
   busy = true;
@@ -132,7 +133,7 @@ async function sendLog(text) {
   setTalk("busy");
   setStatus(`“${text}”`, "heard");
   try {
-    const result = await api("/log", { text });
+    const result = await api("/log", { text, source });
     if (result.unsure) {
       setStatus(`Not sure I got that: ${result.summary}`, "unsure");
       speak(`Not sure I got that. ${result.summary}`);
@@ -180,7 +181,7 @@ undoBtn.addEventListener("click", async () => {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  sendLog(textInput.value);
+  sendLog(textInput.value, "typed");
 });
 
 // ---- speech recognition ----------------------------------------------------
@@ -278,7 +279,7 @@ function startSession() {
   current.onend = () => {
     trace("ended");
     endSession(null, true);
-    if (!failed && finalText.trim()) sendLog(finalText);
+    if (!failed && finalText.trim()) sendLog(finalText, "speech");
     else if (!failed) setStatus("Didn't hear anything. Tap and try again.", "error");
   };
 
@@ -469,7 +470,7 @@ async function finishRecording(current) {
     busy = false;
     setTalk("idle");
   }
-  if (text) sendLog(text);
+  if (text) sendLog(text, "recording");
 }
 
 if (recognition) {

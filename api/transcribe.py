@@ -29,13 +29,18 @@ def transcription_provider(preferred: str) -> str | None:
     return None
 
 
+def transcription_model(provider: str) -> str:
+    """The speech-to-text model used with `provider`: TRANSCRIBE_MODEL, or that provider's default."""
+    return os.environ.get("TRANSCRIBE_MODEL") or DEFAULT_MODELS[provider]
+
+
 def transcribe(audio: bytes, content_type: str, *, provider: str, model: str | None = None, client=None) -> str:
     """Text heard in `audio`. Raises ProviderError with a message safe to show."""
     kind = content_type.split(";")[0].strip().lower()
     extension = EXTENSIONS.get(kind)
     if extension is None:
         raise ProviderError(415, "This browser records audio in a format the app can't read. Type below instead.")
-    model = model or os.environ.get("TRANSCRIBE_MODEL") or DEFAULT_MODELS[provider]
+    model = model or transcription_model(provider)
     name, key = PROVIDER_NAMES[provider], KEY_NAMES[provider]
     try:
         if client is None:

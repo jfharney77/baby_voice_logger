@@ -91,6 +91,57 @@ def test_compare_weeks(settings):
     assert (result["week_a"]["days_with_logs"], result["week_b"]["days_with_logs"]) == (1, 2)
 
 
+def since(settings, as_of):
+    now = datetime.fromisoformat(f"{as_of}-05:00")
+    return stats.since_last(stats.load_since_last(LocalStore(settings.db_path, TZ), now), now)
+
+
+def test_since_last_after_the_overnight_feed(settings):
+    s = since(settings, "2026-11-24T05:00:00")
+    assert s["feed"]["details"] == {"method": "bottle", "oz": 4.5} and s["feed"]["minutes_ago"] == 110
+    assert s["breast_side"]["details"]["side"] == "L"           # older than the latest feed
+    assert s["breast_side"]["at"].startswith("2026-11-23T12:00")
+    assert s["diaper"]["minutes_ago"] == 14 * 60
+    assert s["pump"] is None
+    assert (s["sleep"]["state"], s["sleep"]["minutes"]) == ("awake", 120)
+    assert [(m["details"]["name"], m["minutes_ago"]) for m in s["meds"]] == [("Tylenol", 180)]
+    assert s["meds"][0]["details"]["dose_text"] == "2.5 mils"   # exactly as logged
+
+
+def test_since_last_ignores_later_events_and_reports_asleep(settings):
+    s = since(settings, "2026-11-23T23:00:00")
+    assert (s["sleep"]["state"], s["sleep"]["minutes"]) == ("asleep", 60)
+    assert s["feed"]["id"] == s["breast_side"]["id"]             # the latest feed was the breast feed
+    assert s["meds"] == []
+
+
+def test_since_last_old_and_missing_logs():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=TZ)
+
+    def row(id_, type_, at, **details):
+        return {"id": id_, "type": type_, "at": at, "details": details}
+
+    events = [
+        row(1, "med", "2026-12-01T01:00:00-05:00", name="tylenol", dose_text="2.5 ml"),
+        row(2, "med", "2026-12-01T06:00:00-05:00", name="Tylenol ", dose_text="2.5 ml"),
+        row(3, "med", "2026-12-01T04:00:00-05:00", name="Gas drops", dose_text="20 drops"),
+        row(4, "sleep_start", "2026-11-30T19:00:00-05:00"),    # 17 hours, no wake logged
+        row(5, "feed", "2026-12-01T13:00:00-05:00", method="bottle", oz=3),  # after now
+    ]
+    s = stats.since_last(events, now)
+    assert [m["id"] for m in s["meds"]] == [2, 3]                # one per name, newest first
+    assert s["sleep"]["state"] == "unknown"
+    assert s["feed"] is None and s["breast_side"] is None and s["diaper"] is None
+
+    nothing = stats.since_last([], now)
+    assert nothing["sleep"] is None and nothing["meds"] == [] and nothing["looked_back_days"] == 14
+
+
+def test_since_last_looks_back_two_weeks(settings):
+    s = since(settings, "2026-12-09T12:00:00")
+    assert s["feed"] is None and s["sleep"] is None and s["meds"] == []
+
+
 def test_weekly_summary_and_pdf(settings):
     now = datetime(2026, 11, 24, 15, 0, tzinfo=TZ)
     text = weekly_summary_markdown(LocalStore(settings.db_path, TZ), date(2026, 11, 24), TZ, now)
@@ -113,7 +164,8 @@ def test_mcp_server_tools_and_resource(settings):
     async def scenario():
         async with mcp.Client(create_server(settings)) as client:
             names = {t.name for t in (await client.list_tools()).tools}
-            assert names == {"get_events", "daily_totals", "longest_sleep_stretch", "compare_weeks", "add_note"}
+            assert names == {"get_events", "daily_totals", "longest_sleep_stretch", "compare_weeks", "since_last",
+                             "add_note"}
 
             async def call(name, **arguments):
                 result = await client.call_tool(name, arguments)
@@ -131,6 +183,10 @@ def test_mcp_server_tools_and_resource(settings):
 
             weeks = await call("compare_weeks", week_a="2026-11-11", week_b="2026-11-18")
             assert weeks["change_b_minus_a"]["feed_oz"] == 5.5
+
+            status = await call("since_last", as_of="2026-11-24T05:00")
+            assert status["feed"]["minutes_ago"] == 110 and status["sleep"]["state"] == "awake"
+            assert status["timezone"] == "America/New_York"
 
             note = await call("add_note", text="pediatrician visit booked", at="2026-11-24T09:00")
             assert note["type"] == "note" and note["at"] == "2026-11-24T09:00:00-05:00"

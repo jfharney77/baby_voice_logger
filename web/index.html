@@ -48,6 +48,19 @@
     outline-offset: 3px;
   }
 
+  #since {
+    width: 100%;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+  }
+  #since[hidden] { display: none; }
+  #since div { background: var(--surface); border-radius: 10px; padding: 8px 12px; min-width: 0; }
+  #since dt { font-size: 15px; color: var(--muted); }
+  #since dd { margin: 0; font-size: 20px; font-weight: 600; }
+  #since .detail { display: block; font-size: 14px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+
   #talk {
     width: min(72vw, 300px);
     aspect-ratio: 1;
@@ -145,6 +158,8 @@
 </head>
 <body>
 <main>
+  <dl id="since" aria-label="Since last" hidden></dl>
+
   <button id="talk" type="button">Tap to talk</button>
 
   <div id="status" role="status" aria-live="polite"></div>

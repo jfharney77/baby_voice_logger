@@ -9,7 +9,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 
 - **Built and working:** voice and typed logging, undo, spoken corrections, per-entry delete,
   low-confidence warning, CSV export, weekly summary (markdown and PDF), MCP server, login,
-  health check, import command, phone home-screen files.
+  health check, import command, phone home-screen files, "since last" status strip and its MCP
+  tool (spec: `specs/2026-12-03_1654_since-last-status.md`).
 - **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
   volume. Data surviving a redeploy has been confirmed.
 - **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server
@@ -100,7 +101,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 ## Commands
 
 - Run the app locally: `uv run voice-logger`, then open http://localhost:8000 in Chrome
-- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py`
+- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py tests/test_since_last.py`
   (plain `uv run pytest` also runs the paid accuracy test when a key is set)
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
@@ -123,12 +124,14 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
   `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
-- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
+- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and
+  `since_last` (latest feed, side, diaper, pump, each medicine, asleep or awake), which the page's
+  status strip reads through `GET /since-last` and Claude through the `since_last` MCP tool
 - `api/summary.py`: weekly summary markdown and its PDF
 - `api/importer.py`: the import command
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 

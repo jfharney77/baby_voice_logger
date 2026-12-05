@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, stats
 from .config import ROOT, Settings, has_api_key, load_settings
 from .schema import EventType
 from .store import LocalStore
@@ -74,10 +74,15 @@ def describe(event: dict, now: datetime) -> str:
         parts.append(f"{_num(d['minutes'])} min")
     if d.get("note"):
         parts.append(d["note"])
-    at = datetime.fromisoformat(event["at"])
-    clock = at.strftime("%I:%M %p").lstrip("0")
-    parts.append(clock if at.date() == now.date() else f"{at.strftime('%a')} {clock}")
+    parts.append(clock(event["at"], now))
     return ", ".join(parts)
+
+
+def clock(at: str, now: datetime) -> str:
+    """'2:10 AM' for a time today, 'Tue 2:10 AM' for another day."""
+    moment = datetime.fromisoformat(at)
+    text = moment.strftime("%I:%M %p").lstrip("0")
+    return text if moment.date() == now.date() else f"{moment.strftime('%a')} {text}"
 
 
 class LogRequest(BaseModel):
@@ -313,6 +318,19 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         now = datetime.now(settings.tz)
         rows = db.list_events(settings.db_path, max(1, min(limit, 500)))
         return {"events": [present(e, now) for e in rows]}
+
+    @app.get("/since-last", dependencies=[Depends(require_token)])
+    def since_last():
+        """The page's status strip: how long since the last feed, diaper and so on."""
+        now = datetime.now(settings.tz)
+        status = stats.since_last(stats.load_since_last(store, now), now)
+        for entry in (status["feed"], status["breast_side"], status["diaper"], status["pump"],
+                      status["sleep"] and status["sleep"]["event"], *status["meds"]):
+            if entry:
+                entry["summary"] = describe(entry, now)
+        if status["sleep"]:
+            status["sleep"]["since_clock"] = clock(status["sleep"]["since"], now)
+        return status
 
     # ---- for the MCP server and the import command -------------------------------
 

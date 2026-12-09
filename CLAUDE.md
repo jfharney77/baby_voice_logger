@@ -100,7 +100,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 ## Commands
 
 - Run the app locally: `uv run voice-logger`, then open http://localhost:8000 in Chrome
-- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py`
+- Offline tests (what CI runs): `uv run pytest --ignore=tests/test_extract.py`
   (plain `uv run pytest` also runs the paid accuracy test when a key is set)
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
@@ -148,6 +148,11 @@ About 2,000 lines of code.
   `"persistent": false` when the file is outside the volume.
 - Every push to `main` redeploys. Secrets go in Railway's Variables tab, never in a committed file.
   The repo is public.
+- CI gate: `.github/workflows/tests.yml` runs the offline tests on every push to `main` and every
+  pull request, with no secrets and provider keys set empty. With **Wait for CI** on in the
+  service's settings, Railway holds each deploy until it passes and skips the deploy if it fails.
+  Keep the push trigger free of path filters: Railway lets a skipped workflow through.
+  `tests/test_ci.py` checks this.
 
 ## Constraints
 

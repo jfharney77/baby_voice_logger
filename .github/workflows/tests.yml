@@ -1,0 +1,35 @@
+# Offline tests on every push and pull request.
+# Railway's "Wait for CI" setting holds each deploy of main until this passes,
+# and skips the deploy if it fails. Keep the push trigger free of path filters:
+# Railway lets a skipped workflow through.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # No provider keys: nothing in CI may call a paid model.
+      ANTHROPIC_API_KEY: ""
+      ANTHROPIC_AUTH_TOKEN: ""
+      OPENAI_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install
+      - run: uv sync --locked
+      # Every test file except the paid accuracy test, so new files are picked up.
+      - run: uv run pytest --ignore=tests/test_extract.py

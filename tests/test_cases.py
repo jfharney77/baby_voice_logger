@@ -120,9 +120,12 @@ def test_failed_calls_are_listed_when_the_extractions_table_exists(app):
     say("bottle four ounces", feed(method="bottle", oz=4))
     now = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(timespec="seconds")
     with sqlite3.connect(db_path) as conn:
-        conn.execute("CREATE TABLE extractions (id INTEGER PRIMARY KEY, created_at TEXT, utterance TEXT, outcome TEXT,"
-                     " error TEXT, latency_ms INTEGER, batch_id TEXT)")
-        conn.executemany("INSERT INTO extractions (created_at, utterance, outcome, error, latency_ms) VALUES (?,?,?,?,?)", [
+        # The columns the extraction-records change adds; the app makes this table itself once it has it.
+        conn.execute("CREATE TABLE IF NOT EXISTS extractions (id INTEGER PRIMARY KEY, created_at TEXT, utterance TEXT,"
+                     " provider TEXT, model TEXT, effort TEXT, prompt_version TEXT, outcome TEXT, error TEXT,"
+                     " latency_ms INTEGER, batch_id TEXT)")
+        conn.executemany("INSERT INTO extractions (created_at, utterance, provider, model, effort, prompt_version,"
+                         " outcome, error, latency_ms) VALUES (?,?,'test','test','low','x',?,?,?)", [
             (now, "spread eight ounces", "no_events", "Didn't hear anything to log.", 2500),
             (now, "bottle again", "provider_error", "The service is down.", 100),
         ])

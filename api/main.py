@@ -19,8 +19,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import backup, db
+from . import db
 from .config import ROOT, Settings, has_api_key, load_settings
+from . import backup  # kept on its own line, apart from the import above
 from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown

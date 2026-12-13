@@ -17,6 +17,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 - **Confirmed on an iPhone (2026-12-01):** record-and-upload mode, built because iPhone Safari's
   speech recognition only hears the first session per page load.
 - **Spending limits:** set on both the OpenRouter key and Railway.
+- **Nightly backup:** a copy of the database every night on the volume, 14 kept
+  (spec: `specs/2026-12-13_1245_nightly-backup.md`).
 - **Not built:** any fine-tuning.
 - **Data volume:** very small so far, a handful of real entries. The app has not yet been used for a
   full night.
@@ -105,6 +107,8 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
+- Back up the database now: `uv run voice-logger-backup`; fetch the hosted app's newest nightly
+  copy to `data/backups-from-server/`: `uv run voice-logger-backup --from-server`
 - Copy the laptop log to the hosted app (needs `VOICE_LOGGER_URL` and `VOICE_LOGGER_TOKEN`):
   `uv run voice-logger-import`
 - MCP server over stdio (Claude Code starts it from `.mcp.json`): `uv run voice-logger-mcp`
@@ -126,6 +130,8 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
 - `api/summary.py`: weekly summary markdown and its PDF
 - `api/importer.py`: the import command
+- `api/backup.py`: nightly database copies (the app's timer, `voice-logger-backup`, and the
+  `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
   `compare_weeks`, `add_note`) and the `baby://summary/this-week` resource
@@ -146,6 +152,11 @@ About 2,000 lines of code.
   the absolute path `/data/events.db`; a relative path lands on the container's temporary disk and
   is erased on every redeploy. `/health` reports the database path, the volume path, and
   `"persistent": false` when the file is outside the volume.
+- Nightly backups go to `backups/` next to the database (`/data/backups` on the volume), taken
+  after `BACKUP_AT` (default `04:00` household time), newest `BACKUP_KEEP` kept (default 14, 0 turns
+  them off), `BACKUP_DIR` to move them. `/health` shows `last_backup` and `backup_error`. They are
+  on the same volume as the database, so they do not survive losing the volume; `--from-server`
+  is the off-volume copy.
 - Every push to `main` redeploys. Secrets go in Railway's Variables tab, never in a committed file.
   The repo is public.
 

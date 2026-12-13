@@ -23,6 +23,7 @@ voice-logger-mcp = "mcp_server.server:main"
 voice-logger-summary = "api.summary:main"
 voice-logger-import = "api.importer:main"
 voice-logger-backup = "api.backup:main"
+voice-logger-cases = "api.cases:main"
 
 [dependency-groups]
 dev = [

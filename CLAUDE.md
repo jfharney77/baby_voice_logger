@@ -98,6 +98,15 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - **Speech recognition errors are upstream of the model:** mishearings such as "Spread 8 oz" for a
   feed, or "for ounces" for "four ounces", come from the browser's speech-to-text. The prompt
   handles some sound-alikes; the transcript is all the model sees.
+- **Real sentences as test cases:** `uv run voice-logger-cases` (`api/cases.py`) reads a database
+  file (local, a backup, or `--from-server` for the hosted app's newest nightly copy) and writes
+  `data/real_utterances.yaml` in the shape of `tests/utterances.yaml`: `cases` (events that still
+  stand, expected as logged, so they catch a regression, not the old model's mistakes), `review`
+  (corrected later, low confidence, or a correction whose rebuilt context lacks its target), and
+  `needs_expectation` (undone or deleted, and calls that saved nothing when the `extractions` table
+  exists). Context is rebuilt from `created_at` and row order. It refuses to write inside the repo
+  except under `data/`. Score with `UTTERANCES=data/real_utterances.yaml uv run pytest
+  tests/test_extract.py -s`. Spec: `specs/2026-12-13_1250_real-sentence-cases.md`.
 
 ## Commands
 
@@ -109,6 +118,8 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
 - Back up the database now: `uv run voice-logger-backup`; fetch the hosted app's newest nightly
   copy to `data/backups-from-server/`: `uv run voice-logger-backup --from-server`
+- Real logged sentences as test cases, written to `data/real_utterances.yaml` (git-ignored):
+  `uv run voice-logger-cases` (`--from-server` reads the hosted app's newest backup)
 - Copy the laptop log to the hosted app (needs `VOICE_LOGGER_URL` and `VOICE_LOGGER_TOKEN`):
   `uv run voice-logger-import`
 - MCP server over stdio (Claude Code starts it from `.mcp.json`): `uv run voice-logger-mcp`
@@ -130,6 +141,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
 - `api/summary.py`: weekly summary markdown and its PDF
 - `api/importer.py`: the import command
+- `api/cases.py`: turns logged sentences into extraction test cases
 - `api/backup.py`: nightly database copies (the app's timer, `voice-logger-backup`, and the
   `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`

@@ -140,6 +140,24 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         return {"timezone": str(tz), **stats.compare_weeks(events, a, b, tz)}
 
     @server.tool()
+    def since_last(as_of: str | None = None) -> dict:
+        """How long since the last feed, diaper and pump, the last dose of each medicine,
+        and whether the baby is asleep or awake according to the latest sleep log.
+
+        as_of: a date-time like 2026-11-24T02:10 to answer for an earlier moment
+        (default: now). Looks back 14 days; a kind with nothing logged in that time is
+        null. minutes_ago and sleep.minutes count back from as_of. breast_side is the
+        latest breast feed that named a side, which can be older than the latest feed.
+        sleep.state is "unknown" when the latest sleep log is "asleep" from more than
+        16 hours ago, which usually means a wake-up was not logged.
+
+        Medicine times are as logged: never say when a next dose is due.
+        """
+        now = moment(as_of, "as_of") if as_of else datetime.now(tz)
+        events = reading(lambda: stats.load_since_last(store, now))
+        return {"timezone": str(tz), **stats.since_last(events, now)}
+
+    @server.tool()
     def add_note(text: str, at: str | None = None) -> dict:
         """Add a free-text note to the log. This is the only thing that can be written.
 

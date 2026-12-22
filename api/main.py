@@ -10,6 +10,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from . import db
 from .config import ROOT, Settings, has_api_key, load_settings
-from .schema import EventType
+from .schema import EventType, ExtractedEvent
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
 from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
@@ -82,6 +83,21 @@ def describe(event: dict, now: datetime) -> str:
 
 class LogRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+
+
+# The page's one-tap buttons: what each saves, with no model call.
+QUICK = {
+    "wet": ("diaper", {"wet": True, "dirty": False}),
+    "dirty": ("diaper", {"wet": False, "dirty": True}),
+    "both": ("diaper", {"wet": True, "dirty": True}),
+    "asleep": ("sleep_start", {}),
+    "awake": ("sleep_end", {}),
+}
+QUICK_BATCH = "tap-"  # batch ids of button logs start with this, as imports start with "import-"
+
+
+class QuickRequest(BaseModel):
+    kind: Literal["wet", "dirty", "both", "asleep", "awake"]
 
 
 class UndoRequest(BaseModel):
@@ -262,6 +278,18 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             "summary": f"Corrected: {summary}" if corrected else summary,
             "unsure": any(e["unsure"] for e in saved),
         }
+
+    @app.post("/quick", dependencies=[Depends(require_token)])
+    def quick(body: QuickRequest):
+        """Log a diaper or sleep change from a button, at this moment. No model call, no hourly limit."""
+        now = datetime.now(settings.tz)
+        kind, fields = QUICK[body.kind]
+        event = ExtractedEvent(type=kind, at=now.replace(microsecond=0), confidence=1.0, **fields)
+        batch_id = QUICK_BATCH + uuid.uuid4().hex
+        # The stored "sentence" says where the entry came from; nobody spoke it.
+        rows = db.insert_batch(settings.db_path, batch_id, [event], f"(button) {body.kind}", settings.tz)
+        saved = present(rows[0], now)
+        return {"batch_id": batch_id, "events": [saved], "summary": saved["summary"], "unsure": False}
 
     @app.post("/transcribe", dependencies=[Depends(require_token)])
     async def transcribe_audio(request: Request):

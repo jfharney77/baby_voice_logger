@@ -70,6 +70,24 @@
     #talk, #talk.listening { animation: none; transition: none; }
   }
 
+  #quick {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+  }
+  #quick button {
+    grid-column: span 2;
+    min-height: 56px;
+    border-radius: 12px;
+    border: 0;
+    background: var(--surface);
+    font-size: 18px;
+  }
+  /* Diapers on the first row, sleep on the second. */
+  #quick [data-kind="asleep"], #quick [data-kind="awake"] { grid-column: span 3; }
+  #quick button:disabled { color: var(--muted); cursor: default; }
+
   #status {
     min-height: 3.2em;
     width: 100%;
@@ -146,6 +164,14 @@
 <body>
 <main>
   <button id="talk" type="button">Tap to talk</button>
+
+  <div id="quick" role="group" aria-label="Log with one tap">
+    <button type="button" data-kind="wet">Wet</button>
+    <button type="button" data-kind="dirty">Dirty</button>
+    <button type="button" data-kind="both" aria-label="Wet and dirty">Both</button>
+    <button type="button" data-kind="asleep">Asleep</button>
+    <button type="button" data-kind="awake">Awake</button>
+  </div>
 
   <div id="status" role="status" aria-live="polite"></div>
 

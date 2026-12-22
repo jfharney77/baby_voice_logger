@@ -39,6 +39,11 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 4. **Storage:** valid events are written to SQLite and a short read-back line is returned
    ("Bottle, 4 oz, 2:10 AM"). An Undo button is offered for 10 seconds.
 
+**One-tap buttons:** Wet, Dirty, Both, Asleep and Awake under the talk button call `POST /quick`,
+which saves the event as of now with no model call and no hourly limit. These rows have
+`raw_utterance` "(button) <kind>", confidence 1.0, explicit `wet` and `dirty`, and a `batch_id`
+starting `tap-`. They are not model output and must be left out of any evaluation or training set.
+
 The model is the only non-deterministic step. Everything after it (statistics, summary, MCP tools)
 is plain code over the stored events.
 

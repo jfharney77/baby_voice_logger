@@ -163,6 +163,7 @@ def test_token_is_required_when_set(tmp_path):
     assert client.post("/api/import", json={"events": []}).status_code == 401
     assert client.post("/api/notes", json={"text": "x"}).status_code == 401
     assert client.delete("/events/1").status_code == 401
+    assert client.post("/quick", json={"kind": "wet"}).status_code == 401
     assert client.post("/log", json={"text": "x"}).status_code == 401
     assert client.get("/events", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/events", headers={"Authorization": "Bearer s3cret"}).status_code == 200
@@ -247,3 +248,62 @@ def test_delete_and_restore_one_event(app):
     assert client.post(f"/events/{wrong}/restore").status_code == 200
     assert len(client.get("/events").json()["events"]) == 2
     assert client.post(f"/events/{wrong}/restore").status_code == 404
+
+
+def test_quick_buttons_log_without_the_model(app):
+    client, fake = app
+    fake.next = ExtractionError("the model must not be called")
+    expected = {
+        "wet": ("diaper", {"wet": True, "dirty": False}, "Wet diaper"),
+        "dirty": ("diaper", {"wet": False, "dirty": True}, "Dirty diaper"),
+        "both": ("diaper", {"wet": True, "dirty": True}, "Wet and dirty diaper"),
+        "asleep": ("sleep_start", {}, "Asleep"),
+        "awake": ("sleep_end", {}, "Awake"),
+    }
+    for kind, (type_, details, words) in expected.items():
+        before = datetime.now(TZ).replace(microsecond=0)
+        body = client.post("/quick", json={"kind": kind}).json()
+        event = body["events"][0]
+        assert (event["type"], event["details"]) == (type_, details), kind
+        assert body["summary"].startswith(words + ",") and body["unsure"] is False
+        assert body["batch_id"].startswith("tap-") and event["batch_id"] == body["batch_id"]
+        assert event["raw_utterance"] == f"(button) {kind}" and event["confidence"] == 1.0
+        at = datetime.fromisoformat(event["at"])
+        assert at.utcoffset() == before.utcoffset() and 0 <= (at - before).total_seconds() < 5
+    assert len(summaries(client)) == 5
+    assert fake.seen_recent == []  # never asked
+
+
+def test_quick_button_undo_and_bad_kind(app):
+    client, _ = app
+    batch = client.post("/quick", json={"kind": "both"}).json()["batch_id"]
+    assert client.post("/undo", json={"batch_id": batch}).json() == {"removed": 1}
+    assert summaries(client) == []
+    assert client.post("/quick", json={"kind": "feed"}).status_code == 422
+    assert client.post("/quick", json={}).status_code == 422
+
+
+def test_quick_buttons_count_in_the_daily_totals(app):
+    from api import stats
+
+    client, _ = app
+    for kind in ("wet", "dirty", "both", "asleep", "awake"):
+        client.post("/quick", json={"kind": kind})
+    events = client.get("/api/events").json()["events"]
+    today = datetime.fromisoformat(events[0]["at"]).date()
+    row = stats.daily_totals(events, today, today, TZ)[0]
+    assert (row["diapers"], row["wet_diapers"], row["dirty_diapers"]) == (3, 2, 2)
+    # Asleep then Awake are a start and an end, which is all sleep pairing needs. (Tapped in the
+    # same second here, so the stretch itself is zero long and left out.)
+    assert [e["type"] for e in events if e["type"].startswith("sleep")] == ["sleep_start", "sleep_end"]
+
+
+def test_quick_buttons_skip_the_hourly_limit(tmp_path):
+    settings = Settings(host="127.0.0.1", port=8000, db_path=tmp_path / "events.db", app_token="", tz=TZ,
+                        provider="anthropic", model="test", effort="low", max_logs_per_hour=1)
+    fake = FakeExtractor()
+    client = TestClient(create_app(settings, extractor=fake))
+    fake.next = [bottle()]
+    assert client.post("/log", json={"text": "bottle"}).status_code == 200
+    assert client.post("/log", json={"text": "bottle"}).status_code == 429
+    assert all(client.post("/quick", json={"kind": "wet"}).status_code == 200 for _ in range(3))

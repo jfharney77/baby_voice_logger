@@ -3,6 +3,7 @@
 Works with Claude (Anthropic), OpenAI, or OpenRouter; see `provider` in api/config.py.
 """
 
+import hashlib
 import json
 import os
 from datetime import datetime
@@ -61,6 +62,13 @@ type, with the time taken from this utterance.
 Confidence is 0 to 1: lower it when you had to guess at a misheard word, an \
 ambiguous time, or which event a correction refers to.\
 """
+
+
+# Changes by itself whenever the prompt or the tool schema changes, so stored rows
+# made with the same instructions share a value and nobody has to remember to bump it.
+PROMPT_VERSION = hashlib.sha256(
+    (SYSTEM_PROMPT + json.dumps(RECORD_EVENT_TOOL, sort_keys=True)).encode()
+).hexdigest()[:12]
 
 
 class ExtractionError(Exception):
@@ -236,14 +244,25 @@ def extract_events(
     provider: str = "anthropic",
     effort: str = "low",
     client=None,
+    trace: dict | None = None,
 ) -> list[ExtractedEvent]:
-    """Ask the model to extract events from `text`. `now` must be timezone-aware."""
+    """Ask the model to extract events from `text`. `now` must be timezone-aware.
+
+    If `trace` is given, it is filled in as the call goes: "context" (the message the
+    model was shown), "arguments" (its raw tool arguments) and "invalid" (True when those
+    failed validation). It is filled even when this raises, so failures can be kept.
+    """
+    trace = {} if trace is None else trace
     now = now.replace(second=0, microsecond=0)
-    arguments = _call_provider(provider, _context(text, now, recent, str(now.tzinfo)), model, client, effort)
+    context = _context(text, now, recent, str(now.tzinfo))
+    trace["context"] = context
+    arguments = _call_provider(provider, context, model, client, effort)
+    trace["arguments"] = arguments
 
     try:
         events = ExtractedEvents.model_validate(arguments).events
     except ValidationError as err:
+        trace["invalid"] = True
         first = err.errors()[0]
         raise ExtractionError(f"Couldn't make sense of that ({first['msg']}). Try again.") from err
 

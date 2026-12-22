@@ -57,6 +57,14 @@ What is stored, per row in the `events` table: `id`, `batch_id` (one per utteran
 `at_utc`, `details` (JSON, the nested form of the fields above), `raw_utterance` (the transcript
 exactly as heard), `confidence`, `replaces_id`, `created_at`, `deleted_at`.
 
+Every `/log` request that reaches the model also leaves one row in the `extractions` table, whether
+it saved anything or not: `utterance`, `input_source` (`speech`, `recording`, `typed`, sent by the
+page), `transcribe_model` (recordings only), `provider`, `model`, `effort`, `prompt_version`,
+`context` (the full message the model was shown), `arguments` (its raw tool arguments, JSON),
+`outcome` (`saved`, `no_events`, `invalid`, `extraction_error`, `provider_error`), `error` (the
+message the caregiver saw), `latency_ms`, and `batch_id` (links a `saved` row to its events). Spec:
+`specs/2026-12-01_2302_extraction-provenance.md`.
+
 ### Providers and measured results
 
 - Three interchangeable providers: Anthropic, OpenAI, OpenRouter. One prompt and one tool schema
@@ -86,10 +94,14 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - **Confidence:** the model's own 0 to 1 score per event. Below 0.7 the page shows "Not sure I got that".
 - **Hand-written test set:** `tests/utterances.yaml`, 30 cases with a fixed "now", optional prior
   events, and expected events. `tests/test_extract.py` scores any configured provider against it.
-- **Not recorded:** audio (in record-and-upload mode it passes through the server but is not kept); the context sent to the model (the "current time" and the 5 recent events
-  are not stored with the utterance, though they can be approximately rebuilt from `created_at` and
-  row order); utterances the model failed on or that produced no events; which model, prompt
-  version, or effort level produced each row; latency per call.
+- **Provenance and failures:** the `extractions` table (above) records, per model call, which
+  provider, model, effort and prompt version ran, the exact context sent, the raw tool arguments,
+  the latency, and how it ended. Failed calls and calls with nothing to log are kept there too.
+  Read it through `GET /api/extractions` (token; `outcome`, `since`, `limit` filters).
+  `prompt_version` is a hash of the system prompt and tool schema, so it changes on its own.
+  Events logged before this table existed, imported events and API notes have no row.
+- **Not recorded:** audio (in record-and-upload mode it passes through the server but is not kept);
+  requests stopped by the app's own hourly limit; failed transcriptions.
 - **Where the data lives:** real entries are in SQLite on the Railway volume (reachable through
   `GET /api/events` with the token, or the CSV export). The laptop has its own separate file under
   `data/`. Both are git-ignored and must stay out of the public repo.
@@ -118,9 +130,9 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
 - `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
 - `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)
-- `api/db.py`: SQLite storage
+- `api/db.py`: SQLite storage (`events`, and `extractions`: one row per model call)
 - `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`,
-  `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
+  `/api/extractions`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison

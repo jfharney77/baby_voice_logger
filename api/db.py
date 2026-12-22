@@ -1,4 +1,9 @@
-"""SQLite storage. One table; undo and corrections are soft deletes, so nothing is lost."""
+"""SQLite storage. Undo and corrections are soft deletes, so nothing is lost.
+
+`events` holds what was logged. `extractions` holds one row per call to the model, kept
+whether or not it produced events, with what produced it (provider, model, effort,
+prompt version) and what it was shown. Saved events link to their row by batch_id.
+"""
 
 import json
 import sqlite3
@@ -25,7 +30,32 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_at_utc ON events (at_utc);
 CREATE INDEX IF NOT EXISTS events_batch ON events (batch_id);
+
+CREATE TABLE IF NOT EXISTS extractions (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at       TEXT NOT NULL,   -- UTC, when the call finished
+    utterance        TEXT NOT NULL,   -- exactly what was sent, same as events.raw_utterance
+    input_source     TEXT,            -- 'speech', 'recording', 'typed', or NULL if the page didn't say
+    transcribe_model TEXT,            -- speech-to-text model, only for 'recording'
+    provider         TEXT NOT NULL,
+    model            TEXT NOT NULL,
+    effort           TEXT NOT NULL,
+    prompt_version   TEXT NOT NULL,   -- api.extract.PROMPT_VERSION
+    context          TEXT,            -- the full message the model was shown
+    arguments        TEXT,            -- its raw record_event arguments, JSON, when it returned any
+    outcome          TEXT NOT NULL,   -- saved, no_events, invalid, extraction_error, provider_error
+    error            TEXT,            -- the message the caregiver saw, for any outcome but 'saved'
+    latency_ms       INTEGER NOT NULL,
+    batch_id         TEXT             -- events.batch_id of what was saved; NULL unless 'saved'
+);
+CREATE INDEX IF NOT EXISTS extractions_batch ON extractions (batch_id);
+CREATE INDEX IF NOT EXISTS extractions_created ON extractions (created_at);
 """
+
+EXTRACTION_FIELDS = (
+    "utterance", "input_source", "transcribe_model", "provider", "model", "effort",
+    "prompt_version", "context", "arguments", "outcome", "error", "latency_ms",
+)
 
 
 @contextmanager
@@ -55,13 +85,64 @@ def _row(row: sqlite3.Row) -> dict:
     return d
 
 
-def insert_batch(
-    db_path: Path, batch_id: str, events: list[ExtractedEvent], raw_utterance: str, tz: ZoneInfo
+def _insert_extraction(conn: sqlite3.Connection, extraction: dict, batch_id: str | None, now: str) -> int:
+    row = {k: extraction.get(k) for k in EXTRACTION_FIELDS}
+    if row["arguments"] is not None:
+        row["arguments"] = json.dumps(row["arguments"])
+    cols = ("created_at", "batch_id", *EXTRACTION_FIELDS)
+    cur = conn.execute(
+        f"INSERT INTO extractions ({', '.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+        (now, batch_id, *row.values()),
+    )
+    return cur.lastrowid
+
+
+def record_extraction(db_path: Path, extraction: dict) -> int:
+    """Keep a model call that saved nothing (a failure, or nothing to log). Returns its id."""
+    with connect(db_path) as conn:
+        return _insert_extraction(conn, extraction, None, _now_utc())
+
+
+def list_extractions(
+    db_path: Path, outcome: str | None = None, since: datetime | None = None, limit: int = 100
 ) -> list[dict]:
-    """Save one utterance's events. A correction hides the event it replaces."""
+    """Model calls, newest first. `since` must be timezone-aware."""
+    sql = "SELECT * FROM extractions WHERE 1=1"
+    args: list = []
+    if outcome is not None:
+        sql += " AND outcome = ?"
+        args.append(outcome)
+    if since is not None:
+        sql += " AND created_at >= ?"
+        args.append(since.astimezone(timezone.utc).isoformat(timespec="seconds"))
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute(sql, args)]
+    for r in rows:
+        if r["arguments"] is not None:
+            r["arguments"] = json.loads(r["arguments"])
+    return rows
+
+
+def insert_batch(
+    db_path: Path,
+    batch_id: str,
+    events: list[ExtractedEvent],
+    raw_utterance: str,
+    tz: ZoneInfo,
+    extraction: dict | None = None,
+) -> list[dict]:
+    """Save one utterance's events. A correction hides the event it replaces.
+
+    If `extraction` is given, the model call that produced them is saved in the same
+    transaction, so neither can exist without the other.
+    """
     now = _now_utc()
     ids = []
     with connect(db_path) as conn:
+        if extraction is not None:
+            _insert_extraction(conn, extraction, batch_id, now)
         for e in events:
             cur = conn.execute(
                 "INSERT INTO events (batch_id, type, at, at_utc, details, raw_utterance,"

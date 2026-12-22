@@ -10,6 +10,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -23,8 +24,8 @@ from .config import ROOT, Settings, has_api_key, load_settings
 from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
-from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
-from .transcribe import MAX_BYTES, transcribe, transcription_provider
+from .extract import KEY_NAMES, PROMPT_VERSION, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
+from .transcribe import MAX_BYTES, transcribe, transcription_model, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
 # builds that install the package somewhere else.
@@ -82,6 +83,12 @@ def describe(event: dict, now: datetime) -> str:
 
 class LogRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+    # How the page got the text: browser speech recognition, a recording transcribed on
+    # the server, or the typing box. Older pages don't send it.
+    source: Literal["speech", "recording", "typed"] | None = None
+
+
+Outcome = Literal["saved", "no_events", "invalid", "extraction_error", "provider_error"]
 
 
 class UndoRequest(BaseModel):
@@ -243,17 +250,49 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         now = datetime.now(settings.tz)
         text = body.text.strip()
         recent = db.recent_events(settings.db_path, 5)
+        trace: dict = {}
+        started = time.monotonic()
+
+        def extraction(outcome: Outcome, error: str | None = None) -> dict:
+            """What produced this call's result, kept whether it worked or not."""
+            stt = None
+            if body.source == "recording":
+                stt_provider = transcription_provider(settings.provider)
+                stt = transcription_model(stt_provider) if stt_provider else None
+            return {
+                "utterance": text,
+                "input_source": body.source,
+                "transcribe_model": stt,
+                "provider": settings.provider,
+                "model": settings.model,
+                "effort": settings.effort,
+                "prompt_version": PROMPT_VERSION,
+                "context": trace.get("context"),
+                "arguments": trace.get("arguments"),
+                "outcome": outcome,
+                "error": error,
+                "latency_ms": round((time.monotonic() - started) * 1000),
+            }
+
+        def fail(status: int, message: str, outcome: Outcome):
+            db.record_extraction(settings.db_path, extraction(outcome, message))
+            return HTTPException(status, message)
+
         try:
-            events = extractor(text, now, recent, model=settings.model, provider=settings.provider, effort=settings.effort)
+            events = extractor(
+                text, now, recent,
+                model=settings.model, provider=settings.provider, effort=settings.effort, trace=trace,
+            )
         except ExtractionError as err:
-            raise HTTPException(422, str(err))
+            raise fail(422, str(err), "invalid" if trace.get("invalid") else "extraction_error")
         except ProviderError as err:
-            raise HTTPException(err.status, str(err))
+            raise fail(err.status, str(err), "provider_error")
         if not events:
-            raise HTTPException(422, "Didn't hear anything to log.")
+            raise fail(422, "Didn't hear anything to log.", "no_events")
 
         batch_id = uuid.uuid4().hex
-        saved = [present(e, now) for e in db.insert_batch(settings.db_path, batch_id, events, text, settings.tz)]
+        rows = db.insert_batch(settings.db_path, batch_id, events, text, settings.tz, extraction("saved"))
+        saved = [present(e, now) for e in rows]
         corrected = any(e["replaces_id"] is not None for e in saved)
         summary = "; ".join(e["summary"] for e in saved)
         return {
@@ -320,6 +359,12 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
     def api_events(type: EventType | None = None, since: datetime | None = None, until: datetime | None = None):
         """Raw events that happened in [since, until), oldest first."""
         return {"events": store.query(type=type, since=aware(since), until=aware(until))}
+
+    @app.get("/api/extractions", dependencies=[Depends(require_token)])
+    def api_extractions(outcome: Outcome | None = None, since: datetime | None = None, limit: int = 100):
+        """Model calls, newest first, including the ones that saved nothing."""
+        rows = db.list_extractions(settings.db_path, outcome=outcome, since=aware(since), limit=max(1, min(limit, 1000)))
+        return {"extractions": rows}
 
     @app.post("/api/notes", dependencies=[Depends(require_token)])
     def api_add_note(body: NoteRequest):

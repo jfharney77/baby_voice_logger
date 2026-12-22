@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass
+from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,7 +16,8 @@ load_dotenv(ROOT / ".env")
 for _name, _value in list(os.environ.items()):
     if _name.startswith(("RAILWAY_", "VOICE_LOGGER_")) or _name in (
         "APP_TOKEN", "APP_TZ", "DB_PATH", "HOST", "PORT", "LLM_PROVIDER", "REASONING_EFFORT",
-        "MAX_LOGS_PER_HOUR", "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL", "TRANSCRIBE_MODEL",
+        "MAX_LOGS_PER_HOUR", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_AT",
+        "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL", "TRANSCRIBE_MODEL",
         "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
     ):
         _clean = _value.strip()
@@ -41,6 +43,11 @@ class Settings:
     max_logs_per_hour: int = 120  # cost guard on calls to the AI model
     remote_url: str = ""  # laptop only: the deployed app the MCP server and import command talk to
     remote_token: str = ""
+    # Nightly database copies. None means a "backups" folder next to the database, which
+    # puts them on the volume when hosted. keep=0 turns the nightly copy off.
+    backup_dir: Path | None = None
+    backup_keep: int = 14
+    backup_at: time = time(4, 0)  # household time
 
 
 PROVIDERS = {
@@ -61,6 +68,14 @@ def _with_scheme(url: str) -> str:
         local = url.startswith(("localhost", "127.0.0.1"))
         return ("http://" if local else "https://") + url
     return url
+
+
+def _clock(value: str, name: str) -> time:
+    try:
+        hour, minute = value.split(":")
+        return time(int(hour), int(minute))
+    except ValueError:
+        raise SystemExit(f"{name} must be a 24-hour time like 04:00, not '{value}'.") from None
 
 
 def load_settings() -> Settings:
@@ -99,5 +114,8 @@ def load_settings() -> Settings:
         max_logs_per_hour=int(os.environ.get("MAX_LOGS_PER_HOUR") or 120),
         remote_url=_with_scheme((os.environ.get("VOICE_LOGGER_URL") or "").strip().rstrip("/")),
         remote_token=(os.environ.get("VOICE_LOGGER_TOKEN") or "").strip(),
+        backup_dir=ROOT / os.environ["BACKUP_DIR"] if os.environ.get("BACKUP_DIR") else None,
+        backup_keep=max(0, int(os.environ.get("BACKUP_KEEP") or 14)),
+        backup_at=_clock(os.environ.get("BACKUP_AT") or "04:00", "BACKUP_AT"),
     )
 

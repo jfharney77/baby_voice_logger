@@ -179,3 +179,82 @@ def compare_weeks(events: list[dict], week_a: date, week_b: date, tz: ZoneInfo) 
     for key in (*SUMMED, "longest_sleep_stretch_hours"):
         change[key] = None if a[key] is None or b[key] is None else round(b[key] - a[key], 2)
     return {"week_a": a, "week_b": b, "change_b_minus_a": change}
+
+
+# How far back since_last() looks. A kind with nothing logged in this window is reported as none.
+SINCE_LAST_WINDOW = timedelta(days=14)
+
+
+def load_since_last(store, now: datetime) -> list[dict]:
+    """The events since_last() needs: the last 14 days up to `now` (plus a minute, so an
+    event logged "just now" with a time a few seconds ahead still counts)."""
+    return store.query(since=now - SINCE_LAST_WINDOW, until=now + timedelta(minutes=1))
+
+
+def _entry(event: dict, now: datetime) -> dict:
+    return {
+        "id": event["id"],
+        "type": event["type"],
+        "at": event["at"],
+        "minutes_ago": max(0, int((now - _at(event)).total_seconds() // 60)),
+        "details": event["details"],
+    }
+
+
+def since_last(events: list[dict], now: datetime) -> dict:
+    """The latest event of each kind and how long ago it was, as of `now`.
+
+    `events` are sorted oldest first; any after `now` are ignored. Reports times only:
+    nothing here says when the next feed or dose is due.
+
+    - feed, diaper, pump: the latest of each, or None.
+    - breast_side: the latest breast feed that named a side (it may be older than the
+      latest feed, when that one was a bottle).
+    - sleep: from the latest sleep log. "asleep" since a sleep_start, "awake" since a
+      sleep_end, or "unknown" when the latest is a sleep_start more than 16 hours ago
+      (a wake-up was almost certainly never logged). None when no sleep was logged.
+    - meds: the latest dose of each medicine name, newest first, exactly as logged.
+    """
+    latest: dict[str, dict] = {}
+    breast_side = None
+    last_sleep = None
+    meds: dict[str, dict] = {}
+    for e in events:
+        if _at(e) > now + timedelta(minutes=1):
+            continue
+        kind = e["type"]
+        if kind in ("feed", "diaper", "pump"):
+            latest[kind] = e
+        if kind == "feed" and e["details"].get("method") == "breast" and e["details"].get("side"):
+            breast_side = e
+        elif kind in ("sleep_start", "sleep_end"):
+            last_sleep = e
+        elif kind == "med":
+            meds[(e["details"].get("name") or "").strip().lower()] = e
+
+    sleep = None
+    if last_sleep is not None:
+        since = _at(last_sleep)
+        if last_sleep["type"] == "sleep_end":
+            state = "awake"
+        elif now - since <= MAX_SLEEP:
+            state = "asleep"
+        else:
+            state = "unknown"
+        sleep = {
+            "state": state,
+            "since": last_sleep["at"],
+            "minutes": max(0, int((now - since).total_seconds() // 60)),
+            "event": _entry(last_sleep, now),
+        }
+
+    return {
+        "now": now.isoformat(timespec="seconds"),
+        "looked_back_days": SINCE_LAST_WINDOW.days,
+        "feed": latest.get("feed") and _entry(latest["feed"], now),
+        "breast_side": breast_side and _entry(breast_side, now),
+        "diaper": latest.get("diaper") and _entry(latest["diaper"], now),
+        "pump": latest.get("pump") and _entry(latest["pump"], now),
+        "sleep": sleep,
+        "meds": [_entry(e, now) for e in sorted(meds.values(), key=_at, reverse=True)],
+    }

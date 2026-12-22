@@ -1,15 +1,20 @@
 """Offline tests for the API, storage and undo. Claude is replaced by a fake extractor."""
 
+import hashlib
+import json
+import sqlite3
 from datetime import datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 
 from api.config import Settings
-from api.extract import ExtractionError, ProviderError
+from api import db
+from api.extract import PROMPT_VERSION, SYSTEM_PROMPT, ExtractionError, ProviderError, extract_events
 from api.main import create_app, describe
-from api.schema import ExtractedEvent
+from api.schema import RECORD_EVENT_TOOL, ExtractedEvent
 
 TZ = ZoneInfo("America/New_York")
 
@@ -21,8 +26,12 @@ class FakeExtractor:
         self.next: list[dict] | Exception = []
         self.seen_recent: list[dict] = []
 
-    def __call__(self, text, now, recent, **settings):
+    def __call__(self, text, now, recent, trace=None, **settings):
         self.seen_recent = recent
+        if trace is not None:
+            trace["context"] = f"context for {text}"
+            if not isinstance(self.next, ProviderError):
+                trace["arguments"] = {"events": [] if isinstance(self.next, Exception) else self.next}
         if isinstance(self.next, Exception):
             raise self.next
         return [ExtractedEvent(**e) for e in self.next]
@@ -247,3 +256,153 @@ def test_delete_and_restore_one_event(app):
     assert client.post(f"/events/{wrong}/restore").status_code == 200
     assert len(client.get("/events").json()["events"]) == 2
     assert client.post(f"/events/{wrong}/restore").status_code == 404
+
+
+# ---- what produced each extraction, and failed utterances -----------------------
+
+
+def extractions(client, **params):
+    return client.get("/api/extractions", params=params).json()["extractions"]
+
+
+def test_saved_log_records_what_produced_it(app):
+    client, fake = app
+    fake.next = [bottle()]
+    body = client.post("/log", json={"text": "bottle four ounces", "source": "speech"}).json()
+
+    [row] = extractions(client)
+    assert row["outcome"] == "saved" and row["error"] is None
+    assert row["batch_id"] == body["batch_id"]
+    assert row["utterance"] == "bottle four ounces"
+    assert (row["provider"], row["model"], row["effort"]) == ("anthropic", "test", "low")
+    assert row["prompt_version"] == PROMPT_VERSION
+    assert row["input_source"] == "speech" and row["transcribe_model"] is None
+    assert row["context"] == "context for bottle four ounces"
+    assert row["arguments"]["events"][0]["oz"] == 4
+    assert row["latency_ms"] >= 0
+
+
+def test_extraction_error_keeps_the_utterance(app):
+    client, fake = app
+    fake.next = ExtractionError("Couldn't find anything to log in that.")
+    assert client.post("/log", json={"text": "mumble mumble"}).status_code == 422
+
+    [row] = extractions(client)
+    assert row["outcome"] == "extraction_error"
+    assert row["utterance"] == "mumble mumble"
+    assert row["error"] == "Couldn't find anything to log in that."
+    assert row["batch_id"] is None and row["input_source"] is None
+    assert summaries(client) == []
+
+
+def test_provider_error_and_no_events_are_kept(app):
+    client, fake = app
+    fake.next = ProviderError(429, "OpenAI is rate limited.")
+    assert client.post("/log", json={"text": "bottle"}).status_code == 429
+    fake.next = []
+    assert client.post("/log", json={"text": "hello"}).status_code == 422
+
+    newest, oldest = extractions(client)
+    assert (oldest["outcome"], oldest["error"], oldest["arguments"]) == ("provider_error", "OpenAI is rate limited.", None)
+    assert (newest["outcome"], newest["error"]) == ("no_events", "Didn't hear anything to log.")
+
+
+def test_recording_source_stores_the_transcription_model(app, monkeypatch):
+    client, fake = app
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    monkeypatch.delenv("TRANSCRIBE_MODEL", raising=False)
+    fake.next = [bottle()]
+    client.post("/log", json={"text": "bottle", "source": "recording"})
+    [row] = extractions(client)
+    assert row["input_source"] == "recording"
+    assert row["transcribe_model"] == "openai/gpt-4o-mini-transcribe"
+    assert client.post("/log", json={"text": "x", "source": "telepathy"}).status_code == 422
+
+
+def test_extractions_filter_and_need_the_token(tmp_path):
+    client, fake = make(tmp_path, token="s3cret")
+    auth = {"Authorization": "Bearer s3cret"}
+    assert client.get("/api/extractions").status_code == 401
+    fake.next = [bottle()]
+    client.post("/log", json={"text": "one"}, headers=auth)
+    fake.next = ExtractionError("nope")
+    client.post("/log", json={"text": "two"}, headers=auth)
+
+    rows = client.get("/api/extractions", headers=auth).json()["extractions"]
+    assert [r["utterance"] for r in rows] == ["two", "one"]
+    failed = client.get("/api/extractions", params={"outcome": "extraction_error"}, headers=auth).json()
+    assert [r["utterance"] for r in failed["extractions"]] == ["two"]
+
+
+def test_undo_keeps_the_extraction_row(app):
+    client, fake = app
+    fake.next = [bottle()]
+    batch = client.post("/log", json={"text": "x"}).json()["batch_id"]
+    client.post("/undo", json={"batch_id": batch})
+    assert extractions(client)[0]["batch_id"] == batch
+
+
+def test_old_database_gains_the_table_and_keeps_its_events(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(db.SCHEMA.split("CREATE TABLE IF NOT EXISTS extractions")[0])
+    conn.execute(
+        "INSERT INTO events (batch_id, type, at, at_utc, details, raw_utterance, confidence, created_at)"
+        " VALUES ('b', 'diaper', '2026-11-24T02:00:00-05:00', '2026-11-24T07:00:00+00:00',"
+        " '{\"wet\": true}', 'wet diaper', 0.9, '2026-11-24T07:00:00+00:00')"
+    )
+    conn.commit()
+    assert not conn.execute("SELECT name FROM sqlite_master WHERE name = 'extractions'").fetchall()
+    conn.close()
+
+    db.init(path)
+    [event] = db.list_events(path)
+    assert event["details"] == {"wet": True} and event["raw_utterance"] == "wet diaper"
+    assert db.list_extractions(path) == []
+
+
+class FakeOpenAI:
+    """Just enough of the OpenAI client to return one record_event call."""
+
+    def __init__(self, arguments: dict):
+        call = SimpleNamespace(type="function", function=SimpleNamespace(name="record_event", arguments=json.dumps(arguments)))
+        message = SimpleNamespace(refusal=None, tool_calls=[call], content=None)
+        response = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="tool_calls")])
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **_: response))
+
+
+NOW = datetime(2026, 11, 24, 3, 5, tzinfo=TZ)
+
+
+def test_extract_events_fills_the_trace():
+    trace: dict = {}
+    args = {"events": [bottle()]}
+    events = extract_events("bottle 4", NOW, [], model="m", provider="openai", client=FakeOpenAI(args), trace=trace)
+    assert events[0].oz == 4
+    assert trace["arguments"] == args and "invalid" not in trace
+    assert 'Utterance: "bottle 4"' in trace["context"] and "2026-11-24T03:05:00-05:00" in trace["context"]
+
+
+def test_invalid_arguments_are_kept_and_marked(tmp_path):
+    bad = {"events": [{"type": "feed", "at": "2026-11-24T02:10:00-05:00", "confidence": 7}]}
+    trace: dict = {}
+    with pytest.raises(ExtractionError):
+        extract_events("x", NOW, [], model="m", provider="openai", client=FakeOpenAI(bad), trace=trace)
+    assert trace["invalid"] is True and trace["arguments"] == bad
+
+    settings = Settings(host="127.0.0.1", port=8000, db_path=tmp_path / "events.db", app_token="", tz=TZ,
+                        provider="openai", model="m", effort="low")
+
+    def real_extract_with_fake_client(text, now, recent, **kwargs):
+        return extract_events(text, now, recent, client=FakeOpenAI(bad), **kwargs)
+
+    client = TestClient(create_app(settings, extractor=real_extract_with_fake_client))
+    assert client.post("/log", json={"text": "bottle 4"}).status_code == 422
+    [row] = extractions(client)
+    assert row["outcome"] == "invalid" and row["arguments"] == bad
+
+
+def test_prompt_version_is_a_short_stable_hash():
+    assert len(PROMPT_VERSION) == 12 and int(PROMPT_VERSION, 16) >= 0
+    digest = hashlib.sha256((SYSTEM_PROMPT + json.dumps(RECORD_EVENT_TOOL, sort_keys=True)).encode()).hexdigest()
+    assert PROMPT_VERSION == digest[:12]

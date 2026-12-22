@@ -8,8 +8,10 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -18,13 +20,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, stats
 from .config import ROOT, Settings, has_api_key, load_settings
+from . import backup  # kept on its own line, apart from the import above
 from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
-from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
-from .transcribe import MAX_BYTES, transcribe, transcription_provider
+from .extract import KEY_NAMES, PROMPT_VERSION, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
+from .transcribe import MAX_BYTES, transcribe, transcription_model, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
 # builds that install the package somewhere else.
@@ -74,14 +77,25 @@ def describe(event: dict, now: datetime) -> str:
         parts.append(f"{_num(d['minutes'])} min")
     if d.get("note"):
         parts.append(d["note"])
-    at = datetime.fromisoformat(event["at"])
-    clock = at.strftime("%I:%M %p").lstrip("0")
-    parts.append(clock if at.date() == now.date() else f"{at.strftime('%a')} {clock}")
+    parts.append(clock(event["at"], now))
     return ", ".join(parts)
+
+
+def clock(at: str, now: datetime) -> str:
+    """'2:10 AM' for a time today, 'Tue 2:10 AM' for another day."""
+    moment = datetime.fromisoformat(at)
+    text = moment.strftime("%I:%M %p").lstrip("0")
+    return text if moment.date() == now.date() else f"{moment.strftime('%a')} {text}"
 
 
 class LogRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+    # How the page got the text: browser speech recognition, a recording transcribed on
+    # the server, or the typing box. Older pages don't send it.
+    source: Literal["speech", "recording", "typed"] | None = None
+
+
+Outcome = Literal["saved", "no_events", "invalid", "extraction_error", "provider_error"]
 
 
 class UndoRequest(BaseModel):
@@ -140,7 +154,16 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         )
     db.init(settings.db_path)
     store = LocalStore(settings.db_path, settings.tz)
-    app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None)
+    nightly = backup.NightlyBackup(settings)
+    backups_dir = backup.folder(settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nightly.start()  # does nothing when BACKUP_KEEP is 0
+        yield
+        nightly.stop()
+
+    app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     login_failures = SlidingLimit(LOGIN_TRIES, LOGIN_WINDOW)
     model_calls = SlidingLimit(settings.max_logs_per_hour, 3600)
     transcriptions = SlidingLimit(settings.max_logs_per_hour, 3600)  # a recorded log is one of each
@@ -177,11 +200,14 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
     @app.get("/health")
     def health():
         db.recent_events(settings.db_path, 1)  # fails loudly if the database is unreachable
+        newest = backup.list_backups(backups_dir, settings.tz)[:1]
         return {
             "status": "ok",
             "persistent": settings.persistent,
             "database": str(settings.db_path),
             "volume": settings.volume or None,
+            "last_backup": newest[0]["taken_at"] if newest else None,
+            "backup_error": nightly.last_error,
         }
 
     @app.get("/login")
@@ -243,17 +269,49 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         now = datetime.now(settings.tz)
         text = body.text.strip()
         recent = db.recent_events(settings.db_path, 5)
+        trace: dict = {}
+        started = time.monotonic()
+
+        def extraction(outcome: Outcome, error: str | None = None) -> dict:
+            """What produced this call's result, kept whether it worked or not."""
+            stt = None
+            if body.source == "recording":
+                stt_provider = transcription_provider(settings.provider)
+                stt = transcription_model(stt_provider) if stt_provider else None
+            return {
+                "utterance": text,
+                "input_source": body.source,
+                "transcribe_model": stt,
+                "provider": settings.provider,
+                "model": settings.model,
+                "effort": settings.effort,
+                "prompt_version": PROMPT_VERSION,
+                "context": trace.get("context"),
+                "arguments": trace.get("arguments"),
+                "outcome": outcome,
+                "error": error,
+                "latency_ms": round((time.monotonic() - started) * 1000),
+            }
+
+        def fail(status: int, message: str, outcome: Outcome):
+            db.record_extraction(settings.db_path, extraction(outcome, message))
+            return HTTPException(status, message)
+
         try:
-            events = extractor(text, now, recent, model=settings.model, provider=settings.provider, effort=settings.effort)
+            events = extractor(
+                text, now, recent,
+                model=settings.model, provider=settings.provider, effort=settings.effort, trace=trace,
+            )
         except ExtractionError as err:
-            raise HTTPException(422, str(err))
+            raise fail(422, str(err), "invalid" if trace.get("invalid") else "extraction_error")
         except ProviderError as err:
-            raise HTTPException(err.status, str(err))
+            raise fail(err.status, str(err), "provider_error")
         if not events:
-            raise HTTPException(422, "Didn't hear anything to log.")
+            raise fail(422, "Didn't hear anything to log.", "no_events")
 
         batch_id = uuid.uuid4().hex
-        saved = [present(e, now) for e in db.insert_batch(settings.db_path, batch_id, events, text, settings.tz)]
+        rows = db.insert_batch(settings.db_path, batch_id, events, text, settings.tz, extraction("saved"))
+        saved = [present(e, now) for e in rows]
         corrected = any(e["replaces_id"] is not None for e in saved)
         summary = "; ".join(e["summary"] for e in saved)
         return {
@@ -314,12 +372,31 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         rows = db.list_events(settings.db_path, max(1, min(limit, 500)))
         return {"events": [present(e, now) for e in rows]}
 
+    @app.get("/since-last", dependencies=[Depends(require_token)])
+    def since_last():
+        """The page's status strip: how long since the last feed, diaper and so on."""
+        now = datetime.now(settings.tz)
+        status = stats.since_last(stats.load_since_last(store, now), now)
+        for entry in (status["feed"], status["breast_side"], status["diaper"], status["pump"],
+                      status["sleep"] and status["sleep"]["event"], *status["meds"]):
+            if entry:
+                entry["summary"] = describe(entry, now)
+        if status["sleep"]:
+            status["sleep"]["since_clock"] = clock(status["sleep"]["since"], now)
+        return status
+
     # ---- for the MCP server and the import command -------------------------------
 
     @app.get("/api/events", dependencies=[Depends(require_token)])
     def api_events(type: EventType | None = None, since: datetime | None = None, until: datetime | None = None):
         """Raw events that happened in [since, until), oldest first."""
         return {"events": store.query(type=type, since=aware(since), until=aware(until))}
+
+    @app.get("/api/extractions", dependencies=[Depends(require_token)])
+    def api_extractions(outcome: Outcome | None = None, since: datetime | None = None, limit: int = 100):
+        """Model calls, newest first, including the ones that saved nothing."""
+        rows = db.list_extractions(settings.db_path, outcome=outcome, since=aware(since), limit=max(1, min(limit, 1000)))
+        return {"extractions": rows}
 
     @app.post("/api/notes", dependencies=[Depends(require_token)])
     def api_add_note(body: NoteRequest):
@@ -373,6 +450,32 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             media_type="text/csv",
             headers={"Content-Disposition": f'attachment; filename="baby-events-{today}.csv"'},
         )
+
+    @app.get("/backups", dependencies=[Depends(require_token)])
+    def list_backups():
+        """Nightly copies of the database, newest first."""
+        return {
+            "keep": settings.backup_keep,
+            "at": settings.backup_at.strftime("%H:%M"),
+            "backups": backup.list_backups(backups_dir, settings.tz),
+        }
+
+    @app.post("/backups", dependencies=[Depends(require_token)])
+    def backup_now():
+        try:
+            return backup.make_backup(
+                settings.db_path, backups_dir, datetime.now(settings.tz), max(settings.backup_keep, 1)
+            )
+        except backup.BackupError as err:
+            raise HTTPException(500, str(err))
+
+    @app.get("/backups/{name}", dependencies=[Depends(require_token)])
+    def download_backup(name: str):
+        # Only names the app itself writes, so nothing outside the folder can be asked for.
+        path = backups_dir / name
+        if not backup.NAME.match(name) or not path.is_file():
+            raise HTTPException(404, "No backup by that name.")
+        return FileResponse(path, media_type="application/vnd.sqlite3", filename=name)
 
     if settings.on_railway and not settings.persistent:
         print(

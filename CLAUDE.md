@@ -9,7 +9,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 
 - **Built and working:** voice and typed logging, undo, spoken corrections, per-entry delete,
   low-confidence warning, CSV export, weekly summary (markdown and PDF), MCP server, login,
-  health check, import command, phone home-screen files.
+  health check, import command, phone home-screen files, "since last" status strip and its MCP
+  tool (spec: `specs/2026-12-03_1654_since-last-status.md`).
 - **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
   volume. Data surviving a redeploy has been confirmed.
 - **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server
@@ -17,6 +18,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 - **Confirmed on an iPhone (2026-12-01):** record-and-upload mode, built because iPhone Safari's
   speech recognition only hears the first session per page load.
 - **Spending limits:** set on both the OpenRouter key and Railway.
+- **Nightly backup:** a copy of the database every night on the volume, 14 kept
+  (spec: `specs/2026-12-13_1245_nightly-backup.md`).
 - **Not built:** any fine-tuning.
 - **Data volume:** very small so far, a handful of real entries. The app has not yet been used for a
   full night.
@@ -57,6 +60,14 @@ What is stored, per row in the `events` table: `id`, `batch_id` (one per utteran
 `at_utc`, `details` (JSON, the nested form of the fields above), `raw_utterance` (the transcript
 exactly as heard), `confidence`, `replaces_id`, `created_at`, `deleted_at`.
 
+Every `/log` request that reaches the model also leaves one row in the `extractions` table, whether
+it saved anything or not: `utterance`, `input_source` (`speech`, `recording`, `typed`, sent by the
+page), `transcribe_model` (recordings only), `provider`, `model`, `effort`, `prompt_version`,
+`context` (the full message the model was shown), `arguments` (its raw tool arguments, JSON),
+`outcome` (`saved`, `no_events`, `invalid`, `extraction_error`, `provider_error`), `error` (the
+message the caregiver saw), `latency_ms`, and `batch_id` (links a `saved` row to its events). Spec:
+`specs/2026-12-01_2302_extraction-provenance.md`.
+
 ### Providers and measured results
 
 - Three interchangeable providers: Anthropic, OpenAI, OpenRouter. One prompt and one tool schema
@@ -86,25 +97,42 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - **Confidence:** the model's own 0 to 1 score per event. Below 0.7 the page shows "Not sure I got that".
 - **Hand-written test set:** `tests/utterances.yaml`, 30 cases with a fixed "now", optional prior
   events, and expected events. `tests/test_extract.py` scores any configured provider against it.
-- **Not recorded:** audio (in record-and-upload mode it passes through the server but is not kept); the context sent to the model (the "current time" and the 5 recent events
-  are not stored with the utterance, though they can be approximately rebuilt from `created_at` and
-  row order); utterances the model failed on or that produced no events; which model, prompt
-  version, or effort level produced each row; latency per call.
+- **Provenance and failures:** the `extractions` table (above) records, per model call, which
+  provider, model, effort and prompt version ran, the exact context sent, the raw tool arguments,
+  the latency, and how it ended. Failed calls and calls with nothing to log are kept there too.
+  Read it through `GET /api/extractions` (token; `outcome`, `since`, `limit` filters).
+  `prompt_version` is a hash of the system prompt and tool schema, so it changes on its own.
+  Events logged before this table existed, imported events and API notes have no row.
+- **Not recorded:** audio (in record-and-upload mode it passes through the server but is not kept);
+  requests stopped by the app's own hourly limit; failed transcriptions.
 - **Where the data lives:** real entries are in SQLite on the Railway volume (reachable through
   `GET /api/events` with the token, or the CSV export). The laptop has its own separate file under
   `data/`. Both are git-ignored and must stay out of the public repo.
 - **Speech recognition errors are upstream of the model:** mishearings such as "Spread 8 oz" for a
   feed, or "for ounces" for "four ounces", come from the browser's speech-to-text. The prompt
   handles some sound-alikes; the transcript is all the model sees.
+- **Real sentences as test cases:** `uv run voice-logger-cases` (`api/cases.py`) reads a database
+  file (local, a backup, or `--from-server` for the hosted app's newest nightly copy) and writes
+  `data/real_utterances.yaml` in the shape of `tests/utterances.yaml`: `cases` (events that still
+  stand, expected as logged, so they catch a regression, not the old model's mistakes), `review`
+  (corrected later, low confidence, or a correction whose rebuilt context lacks its target), and
+  `needs_expectation` (undone or deleted, and calls that saved nothing when the `extractions` table
+  exists). Context is rebuilt from `created_at` and row order. It refuses to write inside the repo
+  except under `data/`. Score with `UTTERANCES=data/real_utterances.yaml uv run pytest
+  tests/test_extract.py -s`. Spec: `specs/2026-12-13_1250_real-sentence-cases.md`.
 
 ## Commands
 
 - Run the app locally: `uv run voice-logger`, then open http://localhost:8000 in Chrome
-- Offline tests: `uv run pytest tests/test_api.py tests/test_stats.py tests/test_deploy.py`
+- Offline tests (what CI runs): `uv run pytest --ignore=tests/test_extract.py`
   (plain `uv run pytest` also runs the paid accuracy test when a key is set)
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
+- Back up the database now: `uv run voice-logger-backup`; fetch the hosted app's newest nightly
+  copy to `data/backups-from-server/`: `uv run voice-logger-backup --from-server`
+- Real logged sentences as test cases, written to `data/real_utterances.yaml` (git-ignored):
+  `uv run voice-logger-cases` (`--from-server` reads the hosted app's newest backup)
 - Copy the laptop log to the hosted app (needs `VOICE_LOGGER_URL` and `VOICE_LOGGER_TOKEN`):
   `uv run voice-logger-import`
 - MCP server over stdio (Claude Code starts it from `.mcp.json`): `uv run voice-logger-mcp`
@@ -118,17 +146,22 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
 - `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
 - `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)
-- `api/db.py`: SQLite storage
+- `api/db.py`: SQLite storage (`events`, and `extractions`: one row per model call)
 - `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`,
-  `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
+  `/api/extractions`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
-- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison
+- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and
+  `since_last` (latest feed, side, diaper, pump, each medicine, asleep or awake), which the page's
+  status strip reads through `GET /since-last` and Claude through the `since_last` MCP tool
 - `api/summary.py`: weekly summary markdown and its PDF
 - `api/importer.py`: the import command
+- `api/cases.py`: turns logged sentences into extraction test cases
+- `api/backup.py`: nightly database copies (the app's timer, `voice-logger-backup`, and the
+  `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 
@@ -146,8 +179,18 @@ About 2,000 lines of code.
   the absolute path `/data/events.db`; a relative path lands on the container's temporary disk and
   is erased on every redeploy. `/health` reports the database path, the volume path, and
   `"persistent": false` when the file is outside the volume.
+- Nightly backups go to `backups/` next to the database (`/data/backups` on the volume), taken
+  after `BACKUP_AT` (default `04:00` household time), newest `BACKUP_KEEP` kept (default 14, 0 turns
+  them off), `BACKUP_DIR` to move them. `/health` shows `last_backup` and `backup_error`. They are
+  on the same volume as the database, so they do not survive losing the volume; `--from-server`
+  is the off-volume copy.
 - Every push to `main` redeploys. Secrets go in Railway's Variables tab, never in a committed file.
   The repo is public.
+- CI gate: `.github/workflows/tests.yml` runs the offline tests on every push to `main` and every
+  pull request, with no secrets and provider keys set empty. With **Wait for CI** on in the
+  service's settings, Railway holds each deploy until it passes and skips the deploy if it fails.
+  Keep the push trigger free of path filters: Railway lets a skipped workflow through.
+  `tests/test_ci.py` checks this.
 
 ## Constraints
 

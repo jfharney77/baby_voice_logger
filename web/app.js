@@ -8,9 +8,10 @@ const textInput = document.getElementById("text");
 const recentList = document.getElementById("recent");
 const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
+const sinceEl = document.getElementById("since");
 
 const UNDO_SECONDS = 10;
-const APP_VERSION = "2026-11-30b"; // shown in debug mode, to tell which copy a phone has loaded
+const APP_VERSION = "2026-12-03a"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
@@ -74,6 +75,7 @@ function speak(text) {
 // ---- logging, undo, recent list ------------------------------------------
 
 async function refreshRecent() {
+  refreshSinceLast();
   try {
     const { events } = await api("/events?limit=8");
     recentList.replaceChildren(
@@ -104,6 +106,94 @@ async function refreshRecent() {
   }
 }
 
+// ---- "since last" strip ----------------------------------------------------
+
+const SINCE_TICK = 30 * 1000;        // redraw the "ago" times this often
+const SINCE_REFETCH = 5 * 60 * 1000; // and pick up other people's logs this often
+let sinceStatus = null;
+let sinceOffset = 0; // server clock minus this device's clock, in ms
+let sinceFetched = 0;
+
+async function refreshSinceLast() {
+  try {
+    const status = await api("/since-last");
+    sinceOffset = Date.parse(status.now) - Date.now();
+    sinceStatus = status;
+    sinceFetched = Date.now();
+    drawSinceLast();
+  } catch {
+    // Leave the last strip up; the status line reports connection problems.
+  }
+}
+
+function minutesSince(at) {
+  return Math.max(0, Math.floor((Date.now() + sinceOffset - Date.parse(at)) / 60000));
+}
+
+function span(minutes) {
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+function ago(at) {
+  const minutes = minutesSince(at);
+  return minutes < 1 ? "just now" : `${span(minutes)} ago`;
+}
+
+function sinceItem(label, value, detail) {
+  const box = document.createElement("div");
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = value;
+  if (detail) {
+    const small = document.createElement("span");
+    small.className = "detail";
+    small.textContent = detail;
+    dd.append(small);
+  }
+  box.append(dt, dd);
+  return box;
+}
+
+const SIDE_WORDS = { L: "left", R: "right", both: "both" };
+
+function drawSinceLast() {
+  const s = sinceStatus;
+  if (!s) return;
+  const items = [];
+  if (s.feed) items.push(sinceItem("Fed", ago(s.feed.at), s.feed.summary));
+  // The last side only needs its own box when the latest feed didn't show it.
+  if (s.breast_side && (!s.feed || s.feed.id !== s.breast_side.id)) {
+    items.push(sinceItem("Last side", SIDE_WORDS[s.breast_side.details.side] || s.breast_side.details.side,
+      ago(s.breast_side.at)));
+  }
+  if (s.sleep) {
+    const since = minutesSince(s.sleep.since);
+    if (s.sleep.state === "asleep") items.push(sinceItem("Asleep", span(since), `since ${s.sleep.since_clock}`));
+    else if (s.sleep.state === "awake") items.push(sinceItem("Awake", span(since), `since ${s.sleep.since_clock}`));
+    else items.push(sinceItem("Sleep", "no wake logged", `asleep at ${s.sleep.since_clock}`));
+  }
+  if (s.diaper) items.push(sinceItem("Diaper", ago(s.diaper.at), s.diaper.summary));
+  if (s.pump) items.push(sinceItem("Pumped", ago(s.pump.at), s.pump.summary));
+  for (const med of s.meds) items.push(sinceItem(med.details.name || "Medicine", ago(med.at), med.summary));
+  sinceEl.replaceChildren(...items);
+  sinceEl.hidden = items.length === 0;
+}
+
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - sinceFetched > SINCE_REFETCH) refreshSinceLast();
+  else drawSinceLast();
+}, SINCE_TICK);
+
+// A phone coming back to the page may have slept through several ticks.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshSinceLast();
+});
+
 function hideUndo() {
   clearInterval(undoTimer);
   undoTimer = null;
@@ -124,7 +214,8 @@ function showUndo(action) {
   }, 1000);
 }
 
-async function sendLog(text) {
+// source tells the server how the text was captured: "speech", "recording" or "typed".
+async function sendLog(text, source) {
   text = text.trim();
   if (!text || busy) return;
   busy = true;
@@ -132,7 +223,7 @@ async function sendLog(text) {
   setTalk("busy");
   setStatus(`“${text}”`, "heard");
   try {
-    const result = await api("/log", { text });
+    const result = await api("/log", { text, source });
     if (result.unsure) {
       setStatus(`Not sure I got that: ${result.summary}`, "unsure");
       speak(`Not sure I got that. ${result.summary}`);
@@ -180,7 +271,7 @@ undoBtn.addEventListener("click", async () => {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  sendLog(textInput.value);
+  sendLog(textInput.value, "typed");
 });
 
 // ---- speech recognition ----------------------------------------------------
@@ -278,7 +369,7 @@ function startSession() {
   current.onend = () => {
     trace("ended");
     endSession(null, true);
-    if (!failed && finalText.trim()) sendLog(finalText);
+    if (!failed && finalText.trim()) sendLog(finalText, "speech");
     else if (!failed) setStatus("Didn't hear anything. Tap and try again.", "error");
   };
 
@@ -469,7 +560,7 @@ async function finishRecording(current) {
     busy = false;
     setTalk("idle");
   }
-  if (text) sendLog(text);
+  if (text) sendLog(text, "recording");
 }
 
 if (recognition) {

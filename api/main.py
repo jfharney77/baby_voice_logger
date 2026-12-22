@@ -24,6 +24,7 @@ from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
 from .extract import KEY_NAMES, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
+from .times import FutureTimeError, pull_back
 from .transcribe import MAX_BYTES, transcribe, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
@@ -251,9 +252,15 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             raise HTTPException(err.status, str(err))
         if not events:
             raise HTTPException(422, "Didn't hear anything to log.")
+        try:
+            events, moved = pull_back(events, now, text, settings.tz)
+        except FutureTimeError as err:
+            raise HTTPException(422, str(err))
 
         batch_id = uuid.uuid4().hex
         saved = [present(e, now) for e in db.insert_batch(settings.db_path, batch_id, events, text, settings.tz)]
+        for m in moved:
+            saved[m["index"]]["moved_from"] = m["heard"]
         corrected = any(e["replaces_id"] is not None for e in saved)
         summary = "; ".join(e["summary"] for e in saved)
         return {
@@ -261,6 +268,8 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             "events": saved,
             "summary": f"Corrected: {summary}" if corrected else summary,
             "unsure": any(e["unsure"] for e in saved),
+            # A time that hadn't come yet was moved back; the page asks the caregiver to check it.
+            "moved": bool(moved),
         }
 
     @app.post("/transcribe", dependencies=[Depends(require_token)])

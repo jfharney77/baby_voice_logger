@@ -10,7 +10,7 @@ const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
 
 const UNDO_SECONDS = 10;
-const APP_VERSION = "2026-11-30b"; // shown in debug mode, to tell which copy a phone has loaded
+const APP_VERSION = "2026-12-22b"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
@@ -133,7 +133,11 @@ async function sendLog(text) {
   setStatus(`“${text}”`, "heard");
   try {
     const result = await api("/log", { text });
-    if (result.unsure) {
+    if (result.moved) {
+      // The time heard hadn't come yet, so the server moved it back. Say so plainly.
+      setStatus(`That time hadn't come yet. Logged as: ${result.summary}`, "unsure");
+      speak(`Check the time. ${result.summary}`);
+    } else if (result.unsure) {
       setStatus(`Not sure I got that: ${result.summary}`, "unsure");
       speak(`Not sure I got that. ${result.summary}`);
     } else {

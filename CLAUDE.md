@@ -36,7 +36,12 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
    - one tool, `record_event(events: Event[])`, whose JSON schema is in `api/schema.py`.
 3. **Validation:** the tool arguments are checked with Pydantic (`ExtractedEvent`). Invalid output is
    rejected with a message to the user; nothing is saved.
-4. **Storage:** valid events are written to SQLite and a short read-back line is returned
+4. **Future times:** `api/times.py` moves any event timed more than 5 minutes ahead back to the
+   most recent past reading of that clock time (12 hours back first, unless the sentence said AM,
+   PM, morning, night and so on; then 24 hours). More than a day ahead is refused. The response
+   has `"moved": true` and the page says "That time hadn't come yet". The row stores only the
+   moved time; nothing records that it was moved.
+5. **Storage:** valid events are written to SQLite and a short read-back line is returned
    ("Bottle, 4 oz, 2:10 AM"). An Undo button is offered for 10 seconds.
 
 The model is the only non-deterministic step. Everything after it (statistics, summary, MCP tools)

@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from . import db, stats
 from .config import ROOT, Settings, has_api_key, load_settings
+from . import backup  # kept on its own line, apart from the import above
 from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
@@ -152,7 +154,16 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         )
     db.init(settings.db_path)
     store = LocalStore(settings.db_path, settings.tz)
-    app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None)
+    nightly = backup.NightlyBackup(settings)
+    backups_dir = backup.folder(settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nightly.start()  # does nothing when BACKUP_KEEP is 0
+        yield
+        nightly.stop()
+
+    app = FastAPI(title="Voice Logger", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     login_failures = SlidingLimit(LOGIN_TRIES, LOGIN_WINDOW)
     model_calls = SlidingLimit(settings.max_logs_per_hour, 3600)
     transcriptions = SlidingLimit(settings.max_logs_per_hour, 3600)  # a recorded log is one of each
@@ -189,11 +200,14 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
     @app.get("/health")
     def health():
         db.recent_events(settings.db_path, 1)  # fails loudly if the database is unreachable
+        newest = backup.list_backups(backups_dir, settings.tz)[:1]
         return {
             "status": "ok",
             "persistent": settings.persistent,
             "database": str(settings.db_path),
             "volume": settings.volume or None,
+            "last_backup": newest[0]["taken_at"] if newest else None,
+            "backup_error": nightly.last_error,
         }
 
     @app.get("/login")
@@ -436,6 +450,32 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             media_type="text/csv",
             headers={"Content-Disposition": f'attachment; filename="baby-events-{today}.csv"'},
         )
+
+    @app.get("/backups", dependencies=[Depends(require_token)])
+    def list_backups():
+        """Nightly copies of the database, newest first."""
+        return {
+            "keep": settings.backup_keep,
+            "at": settings.backup_at.strftime("%H:%M"),
+            "backups": backup.list_backups(backups_dir, settings.tz),
+        }
+
+    @app.post("/backups", dependencies=[Depends(require_token)])
+    def backup_now():
+        try:
+            return backup.make_backup(
+                settings.db_path, backups_dir, datetime.now(settings.tz), max(settings.backup_keep, 1)
+            )
+        except backup.BackupError as err:
+            raise HTTPException(500, str(err))
+
+    @app.get("/backups/{name}", dependencies=[Depends(require_token)])
+    def download_backup(name: str):
+        # Only names the app itself writes, so nothing outside the folder can be asked for.
+        path = backups_dir / name
+        if not backup.NAME.match(name) or not path.is_file():
+            raise HTTPException(404, "No backup by that name.")
+        return FileResponse(path, media_type="application/vnd.sqlite3", filename=name)
 
     if settings.on_railway and not settings.persistent:
         print(

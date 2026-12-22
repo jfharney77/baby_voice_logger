@@ -2,8 +2,12 @@
 
 Run with:  uv run pytest tests/test_extract.py -s
 It is skipped when the chosen provider's API key is not set (in the environment or .env).
+
+UTTERANCES=<file> scores another file of the same shape instead, such as the real sentences
+`uv run voice-logger-cases` writes to data/real_utterances.yaml.
 """
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +19,9 @@ from api.config import has_api_key, load_settings
 from api.extract import KEY_NAMES, ExtractionError, ProviderError, extract_events
 from api.schema import ExtractedEvent
 
-DATA = yaml.safe_load((Path(__file__).parent / "utterances.yaml").read_text())
+SHIPPED = Path(__file__).parent / "utterances.yaml"
+CASES_FILE = Path(os.environ.get("UTTERANCES") or SHIPPED)
+DATA = yaml.safe_load(CASES_FILE.read_text())
 CASES = DATA["cases"]
 REQUIRED_ACCURACY = 0.90
 
@@ -61,8 +67,9 @@ def case_mismatch(case: dict, actual: list[ExtractedEvent]) -> str | None:
 
 
 def test_utterance_file_has_30_cases():
-    assert len(CASES) == 30
-    assert len({c["id"] for c in CASES}) == 30
+    shipped = yaml.safe_load(SHIPPED.read_text())["cases"]
+    assert len(shipped) == 30
+    assert len({c["id"] for c in shipped}) == 30
 
 
 def test_matcher_catches_differences():
@@ -80,6 +87,8 @@ def test_extraction_accuracy():
     settings = load_settings()  # also loads .env
     if not has_api_key(settings.provider):
         pytest.skip(f"no {KEY_NAMES[settings.provider]} set; add it to .env to run the accuracy test")
+    if not CASES:
+        pytest.skip(f"{CASES_FILE} has no cases")
 
     def run(case: dict) -> str | None:
         now = datetime.fromisoformat(case.get("now", DATA["default_now"])).astimezone(settings.tz)
@@ -96,7 +105,8 @@ def test_extraction_accuracy():
 
     passed = sum(p is None for p in problems)
     accuracy = passed / len(CASES)
-    print(f"\nExtraction accuracy: {passed}/{len(CASES)} = {accuracy:.0%} ({settings.provider}, model {settings.model})")
+    print(f"\n{CASES_FILE.name}")
+    print(f"Extraction accuracy: {passed}/{len(CASES)} = {accuracy:.0%} ({settings.provider}, model {settings.model})")
     for case, problem in zip(CASES, problems):
         if problem:
             print(f"  FAIL {case['id']}: {case['say']!r} -> {problem}")

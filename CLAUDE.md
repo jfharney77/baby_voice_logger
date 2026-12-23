@@ -30,7 +30,9 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
    Speech API) and the server only receives the transcript. On iPhones, and browsers without speech
    recognition, the page records the audio and `POST /transcribe` (`api/transcribe.py`) turns it into
    text with a speech-to-text model (`openai/gpt-4o-mini-transcribe` through OpenRouter by default,
-   `TRANSCRIBE_MODEL` to change). The audio is not stored. `?mic=record` or `?mic=browser` on the
+   `TRANSCRIBE_MODEL` to change). Its prompt lists the household's own names, from `TRANSCRIBE_WORDS`
+   (comma-separated: the baby's name, medicines) and the medicine names already logged, so they are
+   spelled as the family spells them (spec: `specs/2026-12-22_2345_transcribe-words.md`). The audio is not stored. `?mic=record` or `?mic=browser` on the
    address forces a mode; `?debug=1` lists each microphone step on the page. Typed text skips this step.
 2. **`POST /log`** sends the transcript to one LLM call (`api/extract.py`) with:
    - a fixed system prompt (`SYSTEM_PROMPT`) holding the event types, time rules, and correction rules;
@@ -142,7 +144,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/config.py`: settings from environment variables or `.env` (`PORT`, `HOST`, `DB_PATH`,
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, `LLM_PROVIDER`, `CLAUDE_MODEL`,
   `OPENAI_MODEL`, `OPENROUTER_MODEL`, `REASONING_EFFORT`, `MAX_LOGS_PER_HOUR`, `VOICE_LOGGER_URL`,
-  `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`)
+  `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`, `TRANSCRIBE_MODEL`, `TRANSCRIBE_WORDS`)
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
 - `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
 - `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)

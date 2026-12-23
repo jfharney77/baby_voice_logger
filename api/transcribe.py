@@ -16,6 +16,10 @@ from .extract import KEY_NAMES, OPENROUTER_URL, PROVIDER_NAMES, ProviderError
 DEFAULT_MODELS = {"openrouter": "openai/gpt-4o-mini-transcribe", "openai": "gpt-4o-mini-transcribe"}
 # Words the caregiver is likely to say; steers the model toward "four ounces" over "for ounces".
 HINT = "Baby care log. Fed 4 ounces, left side, at 2:10. Wet diaper. Dirty diaper. Asleep. Awake. Pumped 3 ounces."
+# The household's own words (the baby's name, medicines) go after the hint. Kept short:
+# transcription prompts are cut off past a couple of hundred tokens.
+MAX_WORDS = 20
+MAX_WORD_CHARS = 40
 # What browsers record, and the file name ending each needs for the service to recognise it.
 EXTENSIONS = {"audio/mp4": "m4a", "audio/aac": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3"}
 MAX_BYTES = 4 * 1024 * 1024  # a minute of phone audio is well under 1 MB
@@ -34,13 +38,36 @@ def transcription_model(provider: str) -> str:
     return os.environ.get("TRANSCRIBE_MODEL") or DEFAULT_MODELS[provider]
 
 
-def transcribe(audio: bytes, content_type: str, *, provider: str, model: str | None = None, client=None) -> str:
-    """Text heard in `audio`. Raises ProviderError with a message safe to show."""
+def household_words(*sources) -> list[str]:
+    """Names to listen for, from each source in order: duplicates (ignoring case) and blanks
+    dropped, each trimmed to MAX_WORD_CHARS, at most MAX_WORDS in all."""
+    words: list[str] = []
+    seen: set[str] = set()
+    for source in sources:
+        for word in source:
+            word = " ".join(str(word).split())[:MAX_WORD_CHARS].strip()
+            if word and word.lower() not in seen:
+                seen.add(word.lower())
+                words.append(word)
+    return words[:MAX_WORDS]
+
+
+def hint(words=()) -> str:
+    """The prompt sent with a recording: the fixed hint, then the household's own names."""
+    words = household_words(words)
+    return f"{HINT} Names: {', '.join(words)}." if words else HINT
+
+
+def transcribe(audio: bytes, content_type: str, *, provider: str, words=(), model: str | None = None, client=None) -> str:
+    """Text heard in `audio`. `words` are names the household uses (the baby's, medicines'),
+    passed to the model so it spells them as the family does. Raises ProviderError with a
+    message safe to show."""
     kind = content_type.split(";")[0].strip().lower()
     extension = EXTENSIONS.get(kind)
     if extension is None:
         raise ProviderError(415, "This browser records audio in a format the app can't read. Type below instead.")
     model = model or transcription_model(provider)
+    prompt = hint(words)
     name, key = PROVIDER_NAMES[provider], KEY_NAMES[provider]
     try:
         if client is None:
@@ -49,7 +76,7 @@ def transcribe(audio: bytes, content_type: str, *, provider: str, model: str | N
             else:
                 client = openai.OpenAI(timeout=30.0, max_retries=1)
         result = client.audio.transcriptions.create(
-            model=model, file=(f"speech.{extension}", audio, kind), language="en", prompt=HINT
+            model=model, file=(f"speech.{extension}", audio, kind), language="en", prompt=prompt
         )
     except openai.AuthenticationError:
         raise ProviderError(500, f"The {name} API key is wrong. Check {key}.")
@@ -65,6 +92,6 @@ def transcribe(audio: bytes, content_type: str, *, provider: str, model: str | N
         raise ProviderError(500, f"No {name} API key found. Set {key}.")
     text = (getattr(result, "text", "") or "").strip()
     # With silence, these models tend to echo the hint back instead of returning nothing.
-    if text == HINT:
+    if text in (HINT, prompt) or (words and text.rstrip(".") == prompt[len(HINT):].strip().rstrip(".")):
         return ""
     return text

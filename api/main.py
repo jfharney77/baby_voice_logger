@@ -27,7 +27,7 @@ from .schema import EventType
 from .store import LocalStore
 from .summary import markdown_to_pdf, weekly_summary_markdown
 from .extract import KEY_NAMES, PROMPT_VERSION, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
-from .transcribe import MAX_BYTES, transcribe, transcription_model, transcription_provider
+from .transcribe import MAX_BYTES, household_words, transcribe, transcription_model, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
 # builds that install the package somewhere else.
@@ -337,9 +337,11 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         if transcriptions.full():
             raise HTTPException(429, f"Hourly limit of {settings.max_logs_per_hour} logs reached. Try again later.")
         transcriptions.hit()
+        # The household's names first (TRANSCRIBE_WORDS), then medicines already logged.
+        words = household_words(settings.transcribe_words, db.medicine_names(settings.db_path))
         try:
             text = await run_in_threadpool(
-                transcriber, audio, request.headers.get("content-type", ""), provider=provider
+                transcriber, audio, request.headers.get("content-type", ""), provider=provider, words=words
             )
         except ProviderError as err:
             raise HTTPException(err.status, str(err))

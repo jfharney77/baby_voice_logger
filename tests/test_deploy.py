@@ -136,7 +136,7 @@ def test_recording_is_transcribed(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     seen = {}
 
-    def fake_transcriber(audio, content_type, *, provider):
+    def fake_transcriber(audio, content_type, *, provider, words=()):
         seen.update(size=len(audio), content_type=content_type, provider=provider)
         return "fed 4 ounces"
 

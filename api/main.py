@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs
@@ -86,6 +86,10 @@ def clock(at: str, now: datetime) -> str:
     moment = datetime.fromisoformat(at)
     text = moment.strftime("%I:%M %p").lstrip("0")
     return text if moment.date() == now.date() else f"{moment.strftime('%a')} {text}"
+
+
+# How far back a new sleep log looks for the one before it, to flag a sleep never ended.
+SLEEP_CHECK_BACK = timedelta(days=2)
 
 
 class LogRequest(BaseModel):
@@ -319,7 +323,24 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             "events": saved,
             "summary": f"Corrected: {summary}" if corrected else summary,
             "unsure": any(e["unsure"] for e in saved),
+            "warnings": sleep_warnings(rows, now),
         }
+
+    def sleep_warnings(rows: list[dict], now: datetime) -> list[str]:
+        """Flags for sleep logs that don't pair up: a new asleep while the last one was never
+        ended, or an awake with no asleep before it. Nothing is changed; it's only said."""
+        warnings: list[str] = []
+        for row in rows:
+            if row["type"] not in ("sleep_start", "sleep_end"):
+                continue
+            at = datetime.fromisoformat(row["at"])
+            nearby = store.query(since=at - SLEEP_CHECK_BACK, until=at + timedelta(minutes=1))
+            before = stats.previous_sleep_log(nearby, row["id"])
+            if row["type"] == "sleep_start" and before and before["type"] == "sleep_start":
+                warnings.append(f"The sleep from {clock(before['at'], now)} has no wake-up logged.")
+            elif row["type"] == "sleep_end" and (before is None or before["type"] == "sleep_end"):
+                warnings.append("No asleep was logged before this wake-up.")
+        return warnings
 
     @app.post("/transcribe", dependencies=[Depends(require_token)])
     async def transcribe_audio(request: Request):

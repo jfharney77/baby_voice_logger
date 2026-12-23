@@ -62,6 +62,48 @@ def sleep_sessions(events: list[dict]) -> tuple[list[tuple[datetime, datetime]],
     return sessions, unpaired
 
 
+def sleep_problems(events: list[dict], now: datetime | None = None) -> list[dict]:
+    """Sleep logs that couldn't be paired, so they are left out of the sleep numbers.
+
+    One entry per problem, oldest first, each with the sleep log's `id`, `type`, `at` and a
+    `problem`:
+    - "no_wake": an asleep followed by another asleep, with no awake between.
+    - "open": the latest asleep, with no awake after it and more than 16 hours old as of
+      `now` (a newer one is just the current sleep). Only reported when `now` is given.
+    - "too_long": an asleep whose next awake is more than 16 hours later; `until` is that awake.
+    - "no_asleep": an awake with no asleep before it.
+    """
+    problems: list[dict] = []
+
+    def flag(e: dict, problem: str, **extra) -> None:
+        problems.append({"id": e["id"], "type": e["type"], "at": e["at"], "problem": problem, **extra})
+
+    start: dict | None = None
+    for e in events:
+        if e["type"] == "sleep_start":
+            if start is not None:
+                flag(start, "no_wake")
+            start = e
+        elif e["type"] == "sleep_end":
+            if start is None:
+                flag(e, "no_asleep")
+            elif not timedelta(0) < _at(e) - _at(start) <= MAX_SLEEP:
+                flag(start, "too_long", until=e["at"])
+            start = None
+    if start is not None and now is not None and now - _at(start) > MAX_SLEEP:
+        flag(start, "open")
+    return problems
+
+
+def previous_sleep_log(events: list[dict], event_id: int) -> dict | None:
+    """The sleep log just before the event with `event_id` among `events` (oldest first), or None."""
+    sleeps = [e for e in events if e["type"] in ("sleep_start", "sleep_end")]
+    for i, e in enumerate(sleeps):
+        if e["id"] == event_id:
+            return sleeps[i - 1] if i else None
+    return None
+
+
 def _days(start: date, end: date) -> list[date]:
     return [start + timedelta(days=i) for i in range((end - start).days + 1)]
 

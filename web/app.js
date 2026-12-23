@@ -224,9 +224,14 @@ async function sendLog(text, source) {
   setStatus(`“${text}”`, "heard");
   try {
     const result = await api("/log", { text, source });
+    // A sleep log that doesn't pair up (an asleep never ended) is saved, then flagged.
+    const flags = (result.warnings || []).join(" ");
     if (result.unsure) {
-      setStatus(`Not sure I got that: ${result.summary}`, "unsure");
-      speak(`Not sure I got that. ${result.summary}`);
+      setStatus(`Not sure I got that: ${result.summary}${flags ? `. ${flags}` : ""}`, "unsure");
+      speak(`Not sure I got that. ${result.summary}. ${flags}`);
+    } else if (flags) {
+      setStatus(`${result.summary}. ${flags}`, "unsure");
+      speak(`${result.summary}. ${flags}`);
     } else {
       setStatus(result.summary, "ok");
       speak(result.summary);

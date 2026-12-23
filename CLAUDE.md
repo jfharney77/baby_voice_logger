@@ -160,7 +160,9 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
   `/api/extractions`, `/caregivers`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
-- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and
+- `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, time
+  between feeds (start to start; feeds under 30 minutes apart are one; gaps over 12 hours left
+  out; spec: `specs/2026-12-23_0025_feed-gaps.md`), and
   `since_last` (latest feed, side, diaper, pump, each medicine, asleep or awake), which the page's
   status strip reads through `GET /since-last` and Claude through the `since_last` MCP tool
 - `api/summary.py`: summary markdown for a week or any date range, and its PDF
@@ -170,7 +172,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
   `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `since_last`, `summary`, `unmatched_sleep_logs`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `summary`, `unmatched_sleep_logs`, `feed_gaps`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 

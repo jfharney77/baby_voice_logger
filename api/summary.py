@@ -27,6 +27,8 @@ COMPARED = [
     ("dirty_diapers", "Dirty diapers"),
     ("sleep_hours", "Sleep hours"),
     ("longest_sleep_stretch_hours", "Longest sleep (hours)"),
+    ("average_feed_gap_hours", "Average time between feeds (hours)"),
+    ("longest_feed_gap_hours", "Longest time between feeds (hours)"),
     ("pump_oz", "Ounces pumped"),
     ("days_with_logs", "Days with logs"),
 ]
@@ -42,6 +44,12 @@ def _change(value) -> str:
     if value is None:
         return ""
     return "no change" if value == 0 else f"{value:+g}"
+
+
+def _duration(hours: float) -> str:
+    """'2h 50m' from 2.83 hours."""
+    minutes = round(hours * 60)
+    return f"{minutes // 60}h {minutes % 60:02d}m"
 
 
 def _clock(moment: datetime) -> str:
@@ -162,6 +170,38 @@ def summary_markdown(store, start: date, end: date, tz: ZoneInfo, now: datetime 
             asleep = _clock(datetime.fromisoformat(night["start"]))
             awake = _clock(datetime.fromisoformat(night["end"]))
             lines.append(f"| {day} | {asleep} | {awake} | {night['hours']:g} |")
+
+    gaps = stats.feed_gaps(events, start, end, tz)
+    if gaps["overall"]["gaps"]:
+        overall = gaps["overall"]
+        lines += [
+            "",
+            "## Time between feeds",
+            "",
+            "From the start of one feed to the start of the next. Feeds less than 30 minutes apart "
+            "count as one. A gap counts on the day it ended.",
+            "",
+            "| Day | Gaps | Average | Longest | Longest from |",
+            "|---|---|---|---|---|",
+        ]
+        for row in gaps["days"]:
+            day = _day(date.fromisoformat(row["date"]))
+            if not row["gaps"]:
+                lines.append(f"| {day} | 0 | | | |")
+                continue
+            span = f"{_when(row['longest_from'], tz)} to {_clock(datetime.fromisoformat(row['longest_to']))}"
+            lines.append(f"| {day} | {row['gaps']} | {_duration(row['average_hours'])} "
+                         f"| {_duration(row['longest_hours'])} | {span} |")
+        lines += [
+            "",
+            f"Overall: average {_duration(overall['average_hours'])}, longest "
+            f"{_duration(overall['longest_hours'])} ({_when(overall['longest_from'], tz)} to "
+            f"{_when(overall['longest_to'], tz)}).",
+        ]
+        if gaps["left_out"]:
+            n = gaps["left_out"]
+            lines += ["", f"{n} {'gap' if n == 1 else 'gaps'} over 12 hours {'is' if n == 1 else 'are'} "
+                      "left out, as feeds were probably not logged."]
 
     problems = [p for p in stats.sleep_problems(events, now)
                 if start <= datetime.fromisoformat(p["at"]).astimezone(tz).date() <= end]

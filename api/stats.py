@@ -16,6 +16,11 @@ MAX_SLEEP = timedelta(hours=16)
 # A night's sleep stretch is one that starts between 6 PM that day and 6 AM the next.
 NIGHT_STARTS = time(18, 0)
 NIGHT_ENDS = time(6, 0)
+# Feeds that start within this long of the previous one are one feed (two sides logged
+# separately, or a top-up bottle), so the time between them isn't a gap.
+FEED_SESSION = timedelta(minutes=30)
+# A gap longer than this almost certainly means feeds went unlogged; it is left out.
+MAX_FEED_GAP = timedelta(hours=12)
 
 
 def _at(event: dict) -> datetime:
@@ -193,8 +198,63 @@ def longest_sleep_stretches(events: list[dict], start: date, end: date, tz: Zone
     return rows
 
 
+def _hours(delta: timedelta) -> float:
+    return round(delta.total_seconds() / 3600, 2)
+
+
+def _gap_row(gaps: list[tuple[datetime, datetime]], tz: ZoneInfo) -> dict:
+    if not gaps:
+        return {"gaps": 0, "average_hours": None, "longest_hours": None, "longest_from": None, "longest_to": None}
+    a, b = max(gaps, key=lambda g: g[1] - g[0])
+    total = sum(((y - x) for x, y in gaps), timedelta(0))
+    return {
+        "gaps": len(gaps),
+        "average_hours": _hours(total / len(gaps)),
+        "longest_hours": _hours(b - a),
+        "longest_from": a.astimezone(tz).isoformat(timespec="minutes"),
+        "longest_to": b.astimezone(tz).isoformat(timespec="minutes"),
+    }
+
+
+def feed_gaps(events: list[dict], start: date, end: date, tz: ZoneInfo) -> dict:
+    """Time between feeds, start to start, for each day from `start` to `end` and overall.
+
+    Feeds starting within 30 minutes of the one before count as the same feed. A gap
+    belongs to the day of the feed that ends it, so the night's gap counts on the morning
+    it ended. Gaps over 12 hours are left out (counted in `left_out`), since they almost
+    always mean feeds were not logged; a gap from a feed earlier than the day before `start`
+    is not counted at all.
+    """
+    feeds = sorted(_at(e) for e in events if e["type"] == "feed")
+    starts: list[datetime] = []
+    last = None
+    for moment in feeds:
+        if last is None or moment - last > FEED_SESSION:
+            starts.append(moment)
+        last = moment
+    by_day: dict[date, list] = {day: [] for day in _days(start, end)}
+    left_out = 0
+    for a, b in zip(starts, starts[1:]):
+        day = b.astimezone(tz).date()
+        # Only gaps ending in the range, from a feed no earlier than the day before it, so
+        # the answer doesn't depend on how far back the events were loaded.
+        if day not in by_day or a.astimezone(tz).date() < start - timedelta(days=1):
+            continue
+        if b - a > MAX_FEED_GAP:
+            left_out += 1
+        else:
+            by_day[day].append((a, b))
+    return {
+        "days": [{"date": day.isoformat(), **_gap_row(gaps, tz)} for day, gaps in by_day.items()],
+        "overall": _gap_row([g for gaps in by_day.values() for g in gaps], tz),
+        "left_out": left_out,
+    }
+
+
 SUMMED = ("feeds", "feed_oz", "nursing_minutes", "diapers", "wet_diapers", "dirty_diapers",
           "sleep_hours", "pumps", "pump_oz", "meds", "notes")
+# Week figures that are a longest or an average, not a sum. None when nothing was logged.
+UNSUMMED = ("longest_sleep_stretch_hours", "average_feed_gap_hours", "longest_feed_gap_hours")
 
 
 def week_totals(events: list[dict], start: date, tz: ZoneInfo) -> dict:
@@ -207,6 +267,7 @@ def period_totals(events: list[dict], start: date, end: date, tz: ZoneInfo) -> d
     days = daily_totals(events, start, end, tz)
     totals = {key: round(sum(day[key] for day in days), 2) for key in SUMMED}
     stretches = [n["hours"] for n in longest_sleep_stretches(events, start, end, tz) if n["hours"] is not None]
+    gaps = feed_gaps(events, start, end, tz)["overall"]
     logged = {_at(e).astimezone(tz).date() for e in events}
     return {
         "start": start.isoformat(),
@@ -215,6 +276,8 @@ def period_totals(events: list[dict], start: date, end: date, tz: ZoneInfo) -> d
         "days_with_logs": sum(day in logged for day in _days(start, end)),
         **totals,
         "longest_sleep_stretch_hours": max(stretches) if stretches else None,
+        "average_feed_gap_hours": gaps["average_hours"],
+        "longest_feed_gap_hours": gaps["longest_hours"],
     }
 
 
@@ -230,7 +293,7 @@ def compare_periods(events: list[dict], a: tuple[date, date], b: tuple[date, dat
 
 def _compare(a: dict, b: dict, name_a: str, name_b: str) -> dict:
     change = {}
-    for key in (*SUMMED, "longest_sleep_stretch_hours"):
+    for key in (*SUMMED, *UNSUMMED):
         change[key] = None if a[key] is None or b[key] is None else round(b[key] - a[key], 2)
     return {name_a: a, name_b: b, "change_b_minus_a": change}
 

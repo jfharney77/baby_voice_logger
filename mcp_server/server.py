@@ -147,7 +147,9 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         as_of: a date-time like 2026-11-24T02:10 to answer for an earlier moment
         (default: now). Looks back 14 days; a kind with nothing logged in that time is
         null. minutes_ago and sleep.minutes count back from as_of. breast_side is the
-        latest breast feed that named a side, which can be older than the latest feed.
+        latest breast feed that named a side, which can be older than the latest feed;
+        next_side is simply the other side from it (null after "both"). It is what the page
+        shows as "Next side", a plain alternation: don't present it as feeding advice.
         sleep.state is "unknown" when the latest sleep log is "asleep" from more than
         16 hours ago, which usually means a wake-up was not logged.
 

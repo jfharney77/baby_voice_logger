@@ -10,7 +10,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
 - **Built and working:** voice and typed logging, undo, spoken corrections, per-entry delete,
   low-confidence warning, CSV export, weekly summary (markdown and PDF), MCP server, login,
   health check, import command, phone home-screen files, "since last" status strip and its MCP
-  tool (spec: `specs/2026-12-03_1654_since-last-status.md`).
+  tool (spec: `specs/2026-12-03_1654_since-last-status.md`), with a "Next side" box: the other
+  side from the last breast feed that named one (spec: `specs/2026-12-23_0015_next-side.md`).
 - **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
   volume. Data surviving a redeploy has been confirmed.
 - **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server

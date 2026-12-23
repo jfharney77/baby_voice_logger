@@ -160,15 +160,24 @@ function sinceItem(label, value, detail) {
 
 const SIDE_WORDS = { L: "left", R: "right", both: "both" };
 
+function capitalize(word) {
+  return word ? word[0].toUpperCase() + word.slice(1) : word;
+}
+
 function drawSinceLast() {
   const s = sinceStatus;
   if (!s) return;
   const items = [];
   if (s.feed) items.push(sinceItem("Fed", ago(s.feed.at), s.feed.summary));
-  // The last side only needs its own box when the latest feed didn't show it.
-  if (s.breast_side && (!s.feed || s.feed.id !== s.breast_side.id)) {
-    items.push(sinceItem("Last side", SIDE_WORDS[s.breast_side.details.side] || s.breast_side.details.side,
-      ago(s.breast_side.at)));
+  // The side to start on next is the other one from the last breast feed that named a
+  // side. After "both" there is no other side, so the box just says what was last.
+  if (s.breast_side) {
+    const last = SIDE_WORDS[s.breast_side.details.side] || s.breast_side.details.side;
+    if (s.next_side) {
+      items.push(sinceItem("Next side", capitalize(SIDE_WORDS[s.next_side]), `${last} last, ${ago(s.breast_side.at)}`));
+    } else {
+      items.push(sinceItem("Last side", capitalize(last), ago(s.breast_side.at)));
+    }
   }
   if (s.sleep) {
     const since = minutesSince(s.sleep.since);

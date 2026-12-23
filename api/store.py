@@ -27,9 +27,10 @@ class LocalStore:
         self.where = str(db_path)
         db.init(db_path)
 
-    def query(self, type: str | None = None, since: datetime | None = None, until: datetime | None = None) -> list[dict]:
-        """Events that happened in [since, until), oldest first."""
-        return db.query_events(self.db_path, type=type, since=since, until=until)
+    def query(self, type: str | None = None, since: datetime | None = None, until: datetime | None = None,
+              caregiver: str | None = None) -> list[dict]:
+        """Events that happened in [since, until), oldest first; only one caregiver's when named."""
+        return db.query_events(self.db_path, type=type, since=since, until=until, caregiver=caregiver)
 
     def add_note(self, text: str, when: datetime, source: str) -> dict:
         note = ExtractedEvent(type="note", at=when, confidence=1.0, note=text)
@@ -58,8 +59,10 @@ class RemoteStore:
             raise StoreError(f"The app returned an error ({response.status_code}). {detail}".strip())
         return response.json()
 
-    def query(self, type: str | None = None, since: datetime | None = None, until: datetime | None = None) -> list[dict]:
-        params = {"type": type, "since": since and since.isoformat(), "until": until and until.isoformat()}
+    def query(self, type: str | None = None, since: datetime | None = None, until: datetime | None = None,
+              caregiver: str | None = None) -> list[dict]:
+        params = {"type": type, "since": since and since.isoformat(), "until": until and until.isoformat(),
+                  "caregiver": caregiver}
         return self._call("GET", "/api/events", params={k: v for k, v in params.items() if v})["events"]
 
     def add_note(self, text: str, when: datetime, source: str) -> dict:

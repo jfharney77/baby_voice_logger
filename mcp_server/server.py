@@ -76,17 +76,21 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
             raise ToolError(str(err)) from None
 
     def public(event: dict) -> dict:
-        return {key: event[key] for key in ("id", "type", "at", "details", "raw_utterance", "confidence")}
+        shown = {key: event[key] for key in ("id", "type", "at", "details", "raw_utterance", "confidence")}
+        return {**shown, "caregiver": event.get("caregiver")}
 
     @server.tool()
     def get_events(
         type: EventType | None = None,
         since: str | None = None,
         until: str | None = None,
+        caregiver: str | None = None,
     ) -> dict:
-        """Raw logged events, oldest first.
+        """Raw logged events, oldest first. Each has caregiver: who logged it, as named on
+        the page, or null when no name was set (and for everything logged before names).
 
         type: only this kind of event.
+        caregiver: only events this person logged (case does not matter).
         since, until: a date (2026-11-24) or date-time (2026-11-24T02:10). A bare
         `until` date includes that whole day. With no dates, returns the last 7 days.
         At most 1000 events come back; if there are more, the most recent are kept.
@@ -95,7 +99,8 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         end = moment(until, "until", end_of_day=True) if until else None
         if start is None and end is None:
             start = datetime.now(tz) - timedelta(days=7)
-        events = reading(lambda: store.query(type=type, since=start, until=end))
+        who = " ".join((caregiver or "").split()) or None
+        events = reading(lambda: store.query(type=type, since=start, until=end, caregiver=who))
         return {
             "timezone": str(tz),
             "total_matching": len(events),

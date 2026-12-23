@@ -42,6 +42,7 @@ LOGIN_TRIES = 10            # wrong tokens allowed per address...
 LOGIN_WINDOW = 15 * 60      # ...in this many seconds
 COOKIE = "app_token"
 UNSURE_BELOW = 0.7  # confidence under this gets a "not sure" warning on the page
+CAREGIVER_MAX = 40  # longest name the page may send as who is logging
 
 TYPE_LABELS = {
     "sleep_start": "Asleep",
@@ -93,6 +94,14 @@ class LogRequest(BaseModel):
     # How the page got the text: browser speech recognition, a recording transcribed on
     # the server, or the typing box. Older pages don't send it.
     source: Literal["speech", "recording", "typed"] | None = None
+    # Who is logging, as set on this phone ("Sam", "Grandma"). Optional; older pages don't send it.
+    caregiver: str | None = Field(default=None, max_length=CAREGIVER_MAX)
+
+
+def caregiver_name(value: str | None) -> str | None:
+    """A name as typed on the page, with spaces tidied; None when blank."""
+    name = " ".join((value or "").split())
+    return name or None
 
 
 Outcome = Literal["saved", "no_events", "invalid", "extraction_error", "provider_error"]
@@ -310,7 +319,8 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             raise fail(422, "Didn't hear anything to log.", "no_events")
 
         batch_id = uuid.uuid4().hex
-        rows = db.insert_batch(settings.db_path, batch_id, events, text, settings.tz, extraction("saved"))
+        rows = db.insert_batch(settings.db_path, batch_id, events, text, settings.tz, extraction("saved"),
+                               caregiver=caregiver_name(body.caregiver))
         saved = [present(e, now) for e in rows]
         corrected = any(e["replaces_id"] is not None for e in saved)
         summary = "; ".join(e["summary"] for e in saved)
@@ -372,6 +382,11 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         rows = db.list_events(settings.db_path, max(1, min(limit, 500)))
         return {"events": [present(e, now) for e in rows]}
 
+    @app.get("/caregivers", dependencies=[Depends(require_token)])
+    def caregivers():
+        """Names that have logged anything, most recent first, for the page's name picker."""
+        return {"caregivers": db.caregivers(settings.db_path)}
+
     @app.get("/since-last", dependencies=[Depends(require_token)])
     def since_last():
         """The page's status strip: how long since the last feed, diaper and so on."""
@@ -388,9 +403,11 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
     # ---- for the MCP server and the import command -------------------------------
 
     @app.get("/api/events", dependencies=[Depends(require_token)])
-    def api_events(type: EventType | None = None, since: datetime | None = None, until: datetime | None = None):
-        """Raw events that happened in [since, until), oldest first."""
-        return {"events": store.query(type=type, since=aware(since), until=aware(until))}
+    def api_events(type: EventType | None = None, since: datetime | None = None, until: datetime | None = None,
+                   caregiver: str | None = None):
+        """Raw events that happened in [since, until), oldest first; one caregiver's when named."""
+        return {"events": store.query(type=type, since=aware(since), until=aware(until),
+                                      caregiver=caregiver_name(caregiver))}
 
     @app.get("/api/extractions", dependencies=[Depends(require_token)])
     def api_extractions(outcome: Outcome | None = None, since: datetime | None = None, limit: int = 100):
@@ -435,14 +452,15 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         writer = csv.writer(out)
         writer.writerow(
             ["id", "type", "at", "method", "side", "oz", "minutes", "wet", "dirty",
-             "med_name", "dose_text", "note", "raw_utterance", "confidence"]
+             "med_name", "dose_text", "note", "raw_utterance", "confidence", "caregiver"]
         )
         for e in reversed(db.list_events(settings.db_path)):
             d = e["details"]
             writer.writerow(
                 [e["id"], e["type"], e["at"], d.get("method", ""), d.get("side", ""), d.get("oz", ""),
                  d.get("minutes", ""), d.get("wet", ""), d.get("dirty", ""), d.get("name", ""),
-                 d.get("dose_text", ""), d.get("note", ""), e["raw_utterance"], e["confidence"]]
+                 d.get("dose_text", ""), d.get("note", ""), e["raw_utterance"], e["confidence"],
+                 e.get("caregiver") or ""]
             )
         today = datetime.now(settings.tz).date().isoformat()
         return Response(

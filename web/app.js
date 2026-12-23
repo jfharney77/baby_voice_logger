@@ -9,6 +9,8 @@ const recentList = document.getElementById("recent");
 const emptyEl = document.getElementById("empty");
 const speakBox = document.getElementById("speak");
 const sinceEl = document.getElementById("since");
+const whoInput = document.getElementById("who");
+const whoNames = document.getElementById("who-names");
 
 const UNDO_SECONDS = 10;
 const APP_VERSION = "2026-12-03a"; // shown in debug mode, to tell which copy a phone has loaded
@@ -85,6 +87,12 @@ async function refreshRecent() {
         what.className = "what";
         what.textContent = e.summary;
         li.append(what);
+        if (e.caregiver) {
+          const who = document.createElement("span");
+          who.className = "who";
+          who.textContent = e.caregiver;
+          li.append(who);
+        }
         if (e.unsure) {
           const flag = document.createElement("span");
           flag.className = "unsure";
@@ -223,7 +231,7 @@ async function sendLog(text, source) {
   setTalk("busy");
   setStatus(`“${text}”`, "heard");
   try {
-    const result = await api("/log", { text, source });
+    const result = await api("/log", { text, source, caregiver: caregiver() || undefined });
     if (result.unsure) {
       setStatus(`Not sure I got that: ${result.summary}`, "unsure");
       speak(`Not sure I got that. ${result.summary}`);
@@ -233,7 +241,30 @@ async function sendLog(text, source) {
     }
     showUndo(() => api("/undo", { batch_id: result.batch_id }));
     textInput.value = "";
-    refreshRecent();
+    // Who is logging: set once per phone and kept there, so each entry records who made it.
+function caregiver() {
+  return whoInput.value.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+async function refreshNames() {
+  try {
+    const { caregivers } = await api("/caregivers");
+    whoNames.replaceChildren(...caregivers.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  } catch {}
+}
+
+try {
+  whoInput.value = localStorage.getItem("caregiver") || "";
+} catch {}
+whoInput.addEventListener("change", () => {
+  whoInput.value = caregiver();
+  try {
+    localStorage.setItem("caregiver", whoInput.value);
+  } catch {}
+});
+
+refreshNames();
+refreshRecent();
   } catch (err) {
     setStatus(err.message, "error");
   } finally {
@@ -248,10 +279,56 @@ async function deleteEvent(event) {
     await api(`/events/${event.id}`, null, "DELETE");
     setStatus(`Deleted: ${event.summary}`, "ok");
     showUndo(() => api(`/events/${event.id}/restore`, {}));
-    refreshRecent();
+    // Who is logging: set once per phone and kept there, so each entry records who made it.
+function caregiver() {
+  return whoInput.value.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+async function refreshNames() {
+  try {
+    const { caregivers } = await api("/caregivers");
+    whoNames.replaceChildren(...caregivers.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  } catch {}
+}
+
+try {
+  whoInput.value = localStorage.getItem("caregiver") || "";
+} catch {}
+whoInput.addEventListener("change", () => {
+  whoInput.value = caregiver();
+  try {
+    localStorage.setItem("caregiver", whoInput.value);
+  } catch {}
+});
+
+refreshNames();
+refreshRecent();
   } catch (err) {
     setStatus(err.message, "error");
-    refreshRecent();
+    // Who is logging: set once per phone and kept there, so each entry records who made it.
+function caregiver() {
+  return whoInput.value.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+async function refreshNames() {
+  try {
+    const { caregivers } = await api("/caregivers");
+    whoNames.replaceChildren(...caregivers.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  } catch {}
+}
+
+try {
+  whoInput.value = localStorage.getItem("caregiver") || "";
+} catch {}
+whoInput.addEventListener("change", () => {
+  whoInput.value = caregiver();
+  try {
+    localStorage.setItem("caregiver", whoInput.value);
+  } catch {}
+});
+
+refreshNames();
+refreshRecent();
   }
 }
 
@@ -263,7 +340,30 @@ undoBtn.addEventListener("click", async () => {
     await action();
     setStatus("Undone.", "ok");
     speak("Undone");
-    refreshRecent();
+    // Who is logging: set once per phone and kept there, so each entry records who made it.
+function caregiver() {
+  return whoInput.value.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+async function refreshNames() {
+  try {
+    const { caregivers } = await api("/caregivers");
+    whoNames.replaceChildren(...caregivers.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  } catch {}
+}
+
+try {
+  whoInput.value = localStorage.getItem("caregiver") || "";
+} catch {}
+whoInput.addEventListener("change", () => {
+  whoInput.value = caregiver();
+  try {
+    localStorage.setItem("caregiver", whoInput.value);
+  } catch {}
+});
+
+refreshNames();
+refreshRecent();
   } catch (err) {
     setStatus(err.message, "error");
   }
@@ -633,4 +733,27 @@ speakBox.addEventListener("change", () => {
   } catch {}
 });
 
+// Who is logging: set once per phone and kept there, so each entry records who made it.
+function caregiver() {
+  return whoInput.value.trim().replace(/\s+/g, " ").slice(0, 40);
+}
+
+async function refreshNames() {
+  try {
+    const { caregivers } = await api("/caregivers");
+    whoNames.replaceChildren(...caregivers.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  } catch {}
+}
+
+try {
+  whoInput.value = localStorage.getItem("caregiver") || "";
+} catch {}
+whoInput.addEventListener("change", () => {
+  whoInput.value = caregiver();
+  try {
+    localStorage.setItem("caregiver", whoInput.value);
+  } catch {}
+});
+
+refreshNames();
 refreshRecent();

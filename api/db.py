@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS events (
     confidence    REAL NOT NULL,
     replaces_id   INTEGER,         -- the event this one corrected, if any
     created_at    TEXT NOT NULL,
-    deleted_at    TEXT             -- set when undone or replaced by a correction
+    deleted_at    TEXT,            -- set when undone or replaced by a correction
+    caregiver     TEXT             -- who logged it, as the page was set; NULL when not set
 );
 CREATE INDEX IF NOT EXISTS events_at_utc ON events (at_utc);
 CREATE INDEX IF NOT EXISTS events_batch ON events (batch_id);
@@ -52,6 +53,9 @@ CREATE INDEX IF NOT EXISTS extractions_batch ON extractions (batch_id);
 CREATE INDEX IF NOT EXISTS extractions_created ON extractions (created_at);
 """
 
+# Columns added after the first release; init() adds any that an older database lacks.
+ADDED_COLUMNS = {"events": {"caregiver": "TEXT"}}
+
 EXTRACTION_FIELDS = (
     "utterance", "input_source", "transcribe_model", "provider", "model", "effort",
     "prompt_version", "context", "arguments", "outcome", "error", "latency_ms",
@@ -73,6 +77,11 @@ def connect(db_path: Path):
 def init(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        for table, columns in ADDED_COLUMNS.items():
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def _now_utc() -> str:
@@ -132,8 +141,11 @@ def insert_batch(
     raw_utterance: str,
     tz: ZoneInfo,
     extraction: dict | None = None,
+    caregiver: str | None = None,
 ) -> list[dict]:
     """Save one utterance's events. A correction hides the event it replaces.
+
+    `caregiver` is who logged them (the name set on the page), stored on every event.
 
     If `extraction` is given, the model call that produced them is saved in the same
     transaction, so neither can exist without the other.
@@ -146,7 +158,7 @@ def insert_batch(
         for e in events:
             cur = conn.execute(
                 "INSERT INTO events (batch_id, type, at, at_utc, details, raw_utterance,"
-                " confidence, replaces_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " confidence, replaces_id, created_at, caregiver) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     batch_id,
                     e.type,
@@ -157,6 +169,7 @@ def insert_batch(
                     e.confidence,
                     e.replaces_id,
                     now,
+                    caregiver,
                 ),
             )
             ids.append(cur.lastrowid)
@@ -227,13 +240,19 @@ def query_events(
     since: datetime | None = None,
     until: datetime | None = None,
     limit: int | None = None,
+    caregiver: str | None = None,
 ) -> list[dict]:
-    """Events that happened in [since, until), oldest first. Datetimes must be timezone-aware."""
+    """Events that happened in [since, until), oldest first. Datetimes must be timezone-aware.
+
+    `caregiver` matches the stored name ignoring case and surrounding spaces."""
     sql = "SELECT * FROM events WHERE deleted_at IS NULL"
     args: list = []
     if type is not None:
         sql += " AND type = ?"
         args.append(type)
+    if caregiver is not None:
+        sql += " AND lower(trim(caregiver)) = lower(trim(?))"
+        args.append(caregiver)
     if since is not None:
         sql += " AND at_utc >= ?"
         args.append(since.astimezone(timezone.utc).isoformat(timespec="seconds"))
@@ -278,3 +297,13 @@ def import_events(db_path: Path, events: list[dict], tz: ZoneInfo) -> tuple[int,
             )
             imported += 1
     return imported, skipped
+
+
+def caregivers(db_path: Path) -> list[str]:
+    """Names that have logged anything, most recently used first."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT caregiver, MAX(id) AS last FROM events WHERE caregiver IS NOT NULL"
+            " GROUP BY caregiver ORDER BY last DESC"
+        )
+        return [r["caregiver"] for r in rows]

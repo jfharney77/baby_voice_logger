@@ -11,6 +11,8 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
   low-confidence warning, CSV export, weekly summary (markdown and PDF), MCP server, login,
   health check, import command, phone home-screen files, "since last" status strip and its MCP
   tool (spec: `specs/2026-12-03_1654_since-last-status.md`).
+- **Who logged it:** each entry records the "Logging as" name set on the phone
+  (spec: `specs/2026-12-22_2334_caregiver.md`).
 - **Deployed:** on Railway from the `main` branch of a public GitHub repo, with the database on a
   volume. Data surviving a redeploy has been confirmed.
 - **Done on the laptop:** its log is imported into the hosted app, and `.env` points the MCP server
@@ -58,7 +60,9 @@ What the model returns, per event (flat fields; unused ones are omitted):
 
 What is stored, per row in the `events` table: `id`, `batch_id` (one per utterance), `type`, `at`,
 `at_utc`, `details` (JSON, the nested form of the fields above), `raw_utterance` (the transcript
-exactly as heard), `confidence`, `replaces_id`, `created_at`, `deleted_at`.
+exactly as heard), `confidence`, `replaces_id`, `created_at`, `deleted_at`, `caregiver` (the
+"Logging as" name set on the phone, NULL when none; a label, not a login). Columns added after
+the first release are listed in `db.ADDED_COLUMNS`, and `db.init()` adds them to older files.
 
 Every `/log` request that reaches the model also leaves one row in the `extractions` table, whether
 it saved anything or not: `utterance`, `input_source` (`speech`, `recording`, `typed`, sent by the
@@ -148,7 +152,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)
 - `api/db.py`: SQLite storage (`events`, and `extractions`: one row per model call)
 - `api/main.py`: FastAPI routes (`/`, `/login`, `/health`, `/log`, `/undo`, `/events`, `/api/events`,
-  `/api/extractions`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
+  `/api/extractions`, `/caregivers`, `/api/notes`, `/api/import`, `/summary.pdf`, `/export`, `/transcribe`) and the read-back line
 - `api/store.py`: `LocalStore` (SQLite file) and `RemoteStore` (hosted app over https); stats,
   summary and MCP server read through one of these
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and

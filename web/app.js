@@ -13,7 +13,7 @@ const whoInput = document.getElementById("who");
 const whoNames = document.getElementById("who-names");
 
 const UNDO_SECONDS = 10;
-const APP_VERSION = "2026-12-03a"; // shown in debug mode, to tell which copy a phone has loaded
+const APP_VERSION = "2026-12-23a"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs

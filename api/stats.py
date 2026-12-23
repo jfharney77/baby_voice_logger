@@ -245,6 +245,10 @@ def load_since_last(store, now: datetime) -> list[dict]:
     return store.query(since=now - SINCE_LAST_WINDOW, until=now + timedelta(minutes=1))
 
 
+# The side after the last one named, for the strip's "Next side" box. After "both", none.
+OTHER_SIDE = {"L": "R", "R": "L"}
+
+
 def _entry(event: dict, now: datetime) -> dict:
     return {
         "id": event["id"],
@@ -264,6 +268,8 @@ def since_last(events: list[dict], now: datetime) -> dict:
     - feed, diaper, pump: the latest of each, or None.
     - breast_side: the latest breast feed that named a side (it may be older than the
       latest feed, when that one was a bottle).
+    - next_side: the other side from breast_side ("L" after "R", "R" after "L"); None
+      after "both" or when no side was logged. A plain alternation, not advice.
     - sleep: from the latest sleep log. "asleep" since a sleep_start, "awake" since a
       sleep_end, or "unknown" when the latest is a sleep_start more than 16 hours ago
       (a wake-up was almost certainly never logged). None when no sleep was logged.
@@ -307,6 +313,7 @@ def since_last(events: list[dict], now: datetime) -> dict:
         "looked_back_days": SINCE_LAST_WINDOW.days,
         "feed": latest.get("feed") and _entry(latest["feed"], now),
         "breast_side": breast_side and _entry(breast_side, now),
+        "next_side": breast_side and OTHER_SIDE.get(breast_side["details"]["side"]),
         "diaper": latest.get("diaper") and _entry(latest["diaper"], now),
         "pump": latest.get("pump") and _entry(latest["pump"], now),
         "sleep": sleep,

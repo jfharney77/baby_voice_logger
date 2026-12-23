@@ -157,7 +157,11 @@ SUMMED = ("feeds", "feed_oz", "nursing_minutes", "diapers", "wet_diapers", "dirt
 
 def week_totals(events: list[dict], start: date, tz: ZoneInfo) -> dict:
     """Totals for the 7 days beginning on `start`."""
-    end = start + timedelta(days=6)
+    return period_totals(events, start, start + timedelta(days=6), tz)
+
+
+def period_totals(events: list[dict], start: date, end: date, tz: ZoneInfo) -> dict:
+    """Totals for the days from `start` to `end` inclusive."""
     days = daily_totals(events, start, end, tz)
     totals = {key: round(sum(day[key] for day in days), 2) for key in SUMMED}
     stretches = [n["hours"] for n in longest_sleep_stretches(events, start, end, tz) if n["hours"] is not None]
@@ -174,11 +178,19 @@ def week_totals(events: list[dict], start: date, tz: ZoneInfo) -> dict:
 
 def compare_weeks(events: list[dict], week_a: date, week_b: date, tz: ZoneInfo) -> dict:
     """Totals for two 7-day windows and the change from A to B (B minus A)."""
-    a, b = week_totals(events, week_a, tz), week_totals(events, week_b, tz)
+    return _compare(week_totals(events, week_a, tz), week_totals(events, week_b, tz), "week_a", "week_b")
+
+
+def compare_periods(events: list[dict], a: tuple[date, date], b: tuple[date, date], tz: ZoneInfo) -> dict:
+    """Totals for two date ranges (first and last day, inclusive) and the change from A to B."""
+    return _compare(period_totals(events, *a, tz), period_totals(events, *b, tz), "period_a", "period_b")
+
+
+def _compare(a: dict, b: dict, name_a: str, name_b: str) -> dict:
     change = {}
     for key in (*SUMMED, "longest_sleep_stretch_hours"):
         change[key] = None if a[key] is None or b[key] is None else round(b[key] - a[key], 2)
-    return {"week_a": a, "week_b": b, "change_b_minus_a": change}
+    return {name_a: a, name_b: b, "change_b_minus_a": change}
 
 
 # How far back since_last() looks. A kind with nothing logged in this window is reported as none.

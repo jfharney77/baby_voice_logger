@@ -129,6 +129,8 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
+  (`--start` and `--end`, YYYY-MM-DD, for any range of up to 366 days; the page and
+  `/summary.pdf?start=&end=` do the same; spec: `specs/2026-12-22_2355_summary-range.md`)
 - Back up the database now: `uv run voice-logger-backup`; fetch the hosted app's newest nightly
   copy to `data/backups-from-server/`: `uv run voice-logger-backup --from-server`
 - Real logged sentences as test cases, written to `data/real_utterances.yaml` (git-ignored):
@@ -154,14 +156,14 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and
   `since_last` (latest feed, side, diaper, pump, each medicine, asleep or awake), which the page's
   status strip reads through `GET /since-last` and Claude through the `since_last` MCP tool
-- `api/summary.py`: weekly summary markdown and its PDF
+- `api/summary.py`: summary markdown for a week or any date range, and its PDF
 - `api/importer.py`: the import command
 - `api/cases.py`: turns logged sentences into extraction test cases
 - `api/backup.py`: nightly database copies (the app's timer, `voice-logger-backup`, and the
   `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `since_last`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `summary`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 

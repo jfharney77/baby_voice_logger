@@ -14,7 +14,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from api import stats
 from api.config import Settings, load_settings
 from api.store import StoreError, open_store
-from api.summary import weekly_summary_markdown
+from api.summary import summary_markdown, weekly_summary_markdown
 
 INSTRUCTIONS = """\
 Baby-care events logged by voice in one household: feeds, diapers, sleep, pumping, \
@@ -156,6 +156,19 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         now = moment(as_of, "as_of") if as_of else datetime.now(tz)
         events = reading(lambda: stats.load_since_last(store, now))
         return {"timezone": str(tz), **stats.since_last(events, now)}
+
+    @server.tool()
+    def summary(start_date: str, end_date: str) -> str:
+        """The printable summary, as markdown, for start_date to end_date inclusive (dates
+        like 2026-11-24): daily totals, the longest sleep each night, a comparison with the
+        same number of days just before, and the medicines and notes as logged.
+        For the last 7 days, read the resource baby://summary/this-week instead.
+        """
+        start, end = _range(start_date, end_date)
+        try:
+            return summary_markdown(store, start, end, tz)
+        except StoreError as err:
+            raise ToolError(str(err)) from None
 
     @server.tool()
     def add_note(text: str, at: str | None = None) -> dict:

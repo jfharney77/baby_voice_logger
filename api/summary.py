@@ -57,28 +57,68 @@ def _when(iso: str, tz: ZoneInfo) -> str:
     return f"{_day(moment.date())}, {_clock(moment)}"
 
 
+# Longest range one summary may cover.
+MAX_DAYS = 366
+
+
+class RangeError(ValueError):
+    """The dates asked for can't be summarised. The message is safe to show."""
+
+
 def week_ending(end: date) -> tuple[date, date]:
     """The 7 days that end on `end`."""
     return end - timedelta(days=6), end
 
 
+def summary_range(start: date | None, end: date | None, today: date) -> tuple[date, date]:
+    """The days a summary covers. Neither date: the 7 days ending today. Only `end`: the 7
+    days ending then. Only `start`: from then through today. Raises RangeError."""
+    if start is None:
+        start, end = week_ending(end or today)
+    end = end or max(start, today)
+    if end < start:
+        raise RangeError("The end date is before the start date.")
+    if (end - start).days + 1 > MAX_DAYS:
+        raise RangeError(f"Pick at most {MAX_DAYS} days at a time.")
+    return start, end
+
+
+def _span(start: date, end: date) -> str:
+    """'Wed Nov 18 to Tue Nov 24, 2026', with both years when they differ."""
+    if start == end:
+        return f"{_day(start)}, {start.year}"
+    if start.year != end.year:
+        return f"{_day(start)}, {start.year} to {_day(end)}, {end.year}"
+    return f"{_day(start)} to {_day(end)}, {end.year}"
+
+
+def _days_text(n: int) -> str:
+    return "1 day" if n == 1 else f"{n} days"
+
+
 def weekly_summary_markdown(store, end: date, tz: ZoneInfo, now: datetime | None = None) -> str:
     """Markdown summary of the 7 days ending on `end`, compared with the 7 days before."""
+    return summary_markdown(store, *week_ending(end), tz, now)
+
+
+def summary_markdown(store, start: date, end: date, tz: ZoneInfo, now: datetime | None = None) -> str:
+    """Markdown summary of the days from `start` to `end` inclusive, compared with the same
+    number of days just before."""
     now = now or datetime.now(tz)
-    start, end = week_ending(end)
-    previous = start - timedelta(days=7)
+    length = (end - start).days + 1
+    previous = start - timedelta(days=length)
     events = stats.load_events(store, previous, end, tz)
-    in_week = [e for e in events if start <= datetime.fromisoformat(e["at"]).astimezone(tz).date() <= end]
+    in_range = [e for e in events if start <= datetime.fromisoformat(e["at"]).astimezone(tz).date() <= end]
 
     lines = [
-        f"# Baby log: {_day(start)} to {_day(end)}, {end.year}",
+        f"# Baby log: {_span(start, end)}",
         "",
         f"Counts and times as logged by voice. Generated {_day(now.date())}, {_clock(now)}.",
         "",
     ]
 
-    if not in_week:
-        lines.append("Nothing was logged in these 7 days.")
+    if not in_range:
+        lines.append("Nothing was logged on this day." if length == 1 else f"Nothing was logged in these {length} days.")
         return "\n".join(lines) + "\n"
 
     lines += [
@@ -112,7 +152,7 @@ def weekly_summary_markdown(store, end: date, tz: ZoneInfo, now: datetime | None
             awake = _clock(datetime.fromisoformat(night["end"]))
             lines.append(f"| {day} | {asleep} | {awake} | {night['hours']:g} |")
 
-    _, unpaired = stats.sleep_sessions(in_week)
+    _, unpaired = stats.sleep_sessions(in_range)
     if unpaired:
         lines += [
             "",
@@ -120,27 +160,33 @@ def weekly_summary_markdown(store, end: date, tz: ZoneInfo, now: datetime | None
             "entry and are left out of the sleep numbers.",
         ]
 
-    comparison = stats.compare_weeks(events, previous, start, tz)
-    before, this = comparison["week_a"], comparison["week_b"]
+    comparison = stats.compare_periods(events, (previous, start - timedelta(days=1)), (start, end), tz)
+    before, this = comparison["period_a"], comparison["period_b"]
+    if length == 7:
+        now_label, before_label = "This week", "Week before"
+    elif length == 1:
+        now_label, before_label = "This day", "Day before"
+    else:
+        now_label, before_label = f"These {length} days", f"{length} days before"
     lines += [
         "",
-        "## Compared with the 7 days before",
+        f"## Compared with the {'day' if length == 1 else _days_text(length)} before",
         "",
-        "| | This week | Week before | Change |",
+        f"| | {now_label} | {before_label} | Change |",
         "|---|---|---|---|",
     ]
     for key, label in COMPARED:
         change = this[key] - before[key] if key == "days_with_logs" else comparison["change_b_minus_a"][key]
         lines.append(f"| {label} | {_n(this[key])} | {_n(before[key])} | {_change(change)} |")
 
-    meds = [e for e in in_week if e["type"] == "med"]
+    meds = [e for e in in_range if e["type"] == "med"]
     if meds:
         lines += ["", "## Medicines, as said", ""]
         for e in meds:
             said = " ".join(x for x in (e["details"].get("name"), e["details"].get("dose_text")) if x)
             lines.append(f"- {_when(e['at'], tz)}: {said}")
 
-    notes = [e for e in in_week if e["type"] == "note"]
+    notes = [e for e in in_range if e["type"] == "note"]
     if notes:
         lines += ["", "## Notes", ""]
         for e in notes:
@@ -174,18 +220,28 @@ def markdown_to_pdf(text: str) -> bytes:
 
 def main() -> None:
     """Entry point for `uv run voice-logger-summary`."""
-    parser = argparse.ArgumentParser(description="Write the weekly summary as markdown and PDF.")
-    parser.add_argument("--end", help="last day of the 7-day week, YYYY-MM-DD (default: today)")
+    parser = argparse.ArgumentParser(description="Write the weekly summary (or any date range) as markdown and PDF.")
+    parser.add_argument("--start", help="first day, YYYY-MM-DD (default: 6 days before --end)")
+    parser.add_argument("--end", help="last day, YYYY-MM-DD (default: today, or with --start alone, today)")
     parser.add_argument("--out", default=str(ROOT / "summaries"), help="folder to write into")
     args = parser.parse_args()
 
     settings = load_settings()
-    end = date.fromisoformat(args.end) if args.end else datetime.now(settings.tz).date()
-    text = weekly_summary_markdown(open_store(settings), end, settings.tz)
+    try:
+        start, end = summary_range(
+            date.fromisoformat(args.start) if args.start else None,
+            date.fromisoformat(args.end) if args.end else None,
+            datetime.now(settings.tz).date(),
+        )
+    except ValueError as err:
+        raise SystemExit(str(err)) from None
+    text = summary_markdown(open_store(settings), start, end, settings.tz)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    md_path = out / f"summary-{end.isoformat()}.md"
+    # A plain week keeps its old name; any other range names both ends.
+    name = f"summary-{end.isoformat()}" if (start, end) == week_ending(end) else f"summary-{start}-to-{end}"
+    md_path = out / f"{name}.md"
     pdf_path = md_path.with_suffix(".pdf")
     md_path.write_text(text)
     pdf_path.write_bytes(markdown_to_pdf(text))

@@ -164,7 +164,7 @@ def test_mcp_server_tools_and_resource(settings):
     async def scenario():
         async with mcp.Client(create_server(settings)) as client:
             names = {t.name for t in (await client.list_tools()).tools}
-            assert names == {"get_events", "daily_totals", "longest_sleep_stretch", "compare_weeks", "since_last",
+            assert names == {"get_events", "daily_totals", "longest_sleep_stretch", "compare_weeks", "since_last", "summary",
                              "add_note"}
 
             async def call(name, **arguments):

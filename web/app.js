@@ -720,6 +720,23 @@ document.addEventListener("keydown", (event) => {
 
 // ---- startup --------------------------------------------------------------
 
+// The "other dates" summary form starts on the last 14 days, in this phone's own dates.
+function isoDay(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const rangeForm = document.querySelector("#range form");
+if (rangeForm) {
+  const today = new Date();
+  rangeForm.end.value = isoDay(today);
+  rangeForm.start.value = isoDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 13));
+  rangeForm.addEventListener("submit", (event) => {
+    if (rangeForm.end.value < rangeForm.start.value) {
+      event.preventDefault();
+      setStatus("The end date is before the start date.", "error");
+    }
+  });
+}
+
 // Read-back is on by default, except on iPhones and iPads, where the voice
 // stops the microphone from working again after the first log.
 speakBox.checked = !IS_IOS;

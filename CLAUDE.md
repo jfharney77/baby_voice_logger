@@ -32,7 +32,9 @@ One household, self-hosted. The original spec is `03-voice-logger-SPEC.md`.
    Speech API) and the server only receives the transcript. On iPhones, and browsers without speech
    recognition, the page records the audio and `POST /transcribe` (`api/transcribe.py`) turns it into
    text with a speech-to-text model (`openai/gpt-4o-mini-transcribe` through OpenRouter by default,
-   `TRANSCRIBE_MODEL` to change). The audio is not stored. `?mic=record` or `?mic=browser` on the
+   `TRANSCRIBE_MODEL` to change). Its prompt lists the household's own names, from `TRANSCRIBE_WORDS`
+   (comma-separated: the baby's name, medicines) and the medicine names already logged, so they are
+   spelled as the family spells them (spec: `specs/2026-12-22_2345_transcribe-words.md`). The audio is not stored. `?mic=record` or `?mic=browser` on the
    address forces a mode; `?debug=1` lists each microphone step on the page. Typed text skips this step.
 2. **`POST /log`** sends the transcript to one LLM call (`api/extract.py`) with:
    - a fixed system prompt (`SYSTEM_PROMPT`) holding the event types, time rules, and correction rules;
@@ -133,6 +135,8 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - Extraction accuracy on the 30 utterances (calls the configured provider, costs credit):
   `uv run pytest tests/test_extract.py -s`
 - Weekly summary as markdown and PDF, written to `summaries/`: `uv run voice-logger-summary`
+  (`--start` and `--end`, YYYY-MM-DD, for any range of up to 366 days; the page and
+  `/summary.pdf?start=&end=` do the same; spec: `specs/2026-12-22_2355_summary-range.md`)
 - Back up the database now: `uv run voice-logger-backup`; fetch the hosted app's newest nightly
   copy to `data/backups-from-server/`: `uv run voice-logger-backup --from-server`
 - Real logged sentences as test cases, written to `data/real_utterances.yaml` (git-ignored):
@@ -146,7 +150,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/config.py`: settings from environment variables or `.env` (`PORT`, `HOST`, `DB_PATH`,
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, `LLM_PROVIDER`, `CLAUDE_MODEL`,
   `OPENAI_MODEL`, `OPENROUTER_MODEL`, `REASONING_EFFORT`, `MAX_LOGS_PER_HOUR`, `VOICE_LOGGER_URL`,
-  `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`)
+  `VOICE_LOGGER_TOKEN`, `APP_TOKEN`, `APP_TZ`, `TRANSCRIBE_MODEL`, `TRANSCRIBE_WORDS`)
 - `api/schema.py`: Pydantic event models and the `record_event` tool schema
 - `api/extract.py`: the system prompt and the Anthropic, OpenAI and OpenRouter calls
 - `api/transcribe.py`: speech to text for uploaded recordings (OpenRouter or OpenAI key; Claude has none)
@@ -158,14 +162,14 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
 - `api/stats.py`: daily totals, sleep pairing, longest night stretch, week comparison, and
   `since_last` (latest feed, side, diaper, pump, each medicine, asleep or awake), which the page's
   status strip reads through `GET /since-last` and Claude through the `since_last` MCP tool
-- `api/summary.py`: weekly summary markdown and its PDF
+- `api/summary.py`: summary markdown for a week or any date range, and its PDF
 - `api/importer.py`: the import command
 - `api/cases.py`: turns logged sentences into extraction test cases
 - `api/backup.py`: nightly database copies (the app's timer, `voice-logger-backup`, and the
   `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `since_last`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `summary`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 

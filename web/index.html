@@ -161,6 +161,10 @@
 
   footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; align-items: center; color: var(--muted); font-size: 16px; }
   footer a { color: var(--muted); }
+  #range summary { cursor: pointer; text-decoration: underline; }
+  #range form { margin-top: 10px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  #range input { min-height: 44px; padding: 0 8px; border-radius: 8px; border: 1px solid #2a313c; background: var(--surface); }
+  #range button { min-height: 44px; }
   label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
   #debug { width: 100%; margin: 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
   input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
@@ -195,6 +199,14 @@
     <datalist id="who-names"></datalist>
     <label><input id="speak" type="checkbox" checked> Read back aloud</label>
     <a href="/summary.pdf" target="_blank" rel="noopener">Weekly summary</a>
+    <details id="range">
+      <summary>Summary for other dates</summary>
+      <form action="/summary.pdf" method="get" target="_blank">
+        <label>From <input type="date" name="start" required></label>
+        <label>to <input type="date" name="end" required></label>
+        <button type="submit">Open</button>
+      </form>
+    </details>
     <a href="/export.csv">Download CSV</a>
   </footer>
 

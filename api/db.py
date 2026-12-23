@@ -234,6 +234,24 @@ def list_events(db_path: Path, limit: int | None = None) -> list[dict]:
         return [_row(r) for r in conn.execute(sql, args)]
 
 
+def medicine_names(db_path: Path, limit: int = 15) -> list[str]:
+    """Medicine names as logged, most recently given first, one spelling per name (ignoring case)."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT json_extract(details, '$.name') AS name FROM events"
+            " WHERE type = 'med' AND deleted_at IS NULL AND json_extract(details, '$.name') IS NOT NULL"
+            " ORDER BY at_utc DESC, id DESC"
+        )
+        names: dict[str, str] = {}
+        for r in rows:
+            name = " ".join(str(r["name"]).split())
+            if name and name.lower() not in names:
+                names[name.lower()] = name
+            if len(names) >= limit:
+                break
+        return list(names.values())
+
+
 def query_events(
     db_path: Path,
     type: str | None = None,

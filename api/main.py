@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qs
@@ -25,9 +25,9 @@ from .config import ROOT, Settings, has_api_key, load_settings
 from . import backup  # kept on its own line, apart from the import above
 from .schema import EventType
 from .store import LocalStore
-from .summary import markdown_to_pdf, weekly_summary_markdown
+from .summary import RangeError, markdown_to_pdf, summary_markdown, summary_range, week_ending
 from .extract import KEY_NAMES, PROMPT_VERSION, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
-from .transcribe import MAX_BYTES, transcribe, transcription_model, transcription_provider
+from .transcribe import MAX_BYTES, household_words, transcribe, transcription_model, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
 # builds that install the package somewhere else.
@@ -347,9 +347,11 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
         if transcriptions.full():
             raise HTTPException(429, f"Hourly limit of {settings.max_logs_per_hour} logs reached. Try again later.")
         transcriptions.hit()
+        # The household's names first (TRANSCRIBE_WORDS), then medicines already logged.
+        words = household_words(settings.transcribe_words, db.medicine_names(settings.db_path))
         try:
             text = await run_in_threadpool(
-                transcriber, audio, request.headers.get("content-type", ""), provider=provider
+                transcriber, audio, request.headers.get("content-type", ""), provider=provider, words=words
             )
         except ProviderError as err:
             raise HTTPException(err.status, str(err))
@@ -430,19 +432,27 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
 
     # ---- summary and backup ---------------------------------------------------------
 
+    def summary_days(start: date | None, end: date | None) -> tuple[date, date]:
+        try:
+            return summary_range(start, end, datetime.now(settings.tz).date())
+        except RangeError as err:
+            raise HTTPException(422, str(err))
+
+    # With no dates, the 7 days ending today. ?start=&end= (YYYY-MM-DD) pick any range.
     @app.get("/summary.md", dependencies=[Depends(require_token)])
-    def summary_md():
-        text = weekly_summary_markdown(store, datetime.now(settings.tz).date(), settings.tz)
+    def summary_md(start: date | None = None, end: date | None = None):
+        text = summary_markdown(store, *summary_days(start, end), settings.tz)
         return Response(text, media_type="text/markdown; charset=utf-8")
 
     @app.get("/summary.pdf", dependencies=[Depends(require_token)])
-    def summary_pdf():
-        today = datetime.now(settings.tz).date()
-        pdf = markdown_to_pdf(weekly_summary_markdown(store, today, settings.tz))
+    def summary_pdf(start: date | None = None, end: date | None = None):
+        first, last = summary_days(start, end)
+        pdf = markdown_to_pdf(summary_markdown(store, first, last, settings.tz))
+        name = f"baby-summary-{last}" if (first, last) == week_ending(last) else f"baby-summary-{first}-to-{last}"
         return Response(
             pdf,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'inline; filename="baby-summary-{today.isoformat()}.pdf"'},
+            headers={"Content-Disposition": f'inline; filename="{name}.pdf"'},
         )
 
     @app.get("/export", dependencies=[Depends(require_token)])

@@ -17,7 +17,7 @@ for _name, _value in list(os.environ.items()):
     if _name.startswith(("RAILWAY_", "VOICE_LOGGER_")) or _name in (
         "APP_TOKEN", "APP_TZ", "DB_PATH", "HOST", "PORT", "LLM_PROVIDER", "REASONING_EFFORT",
         "MAX_LOGS_PER_HOUR", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_AT",
-        "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL", "TRANSCRIBE_MODEL",
+        "CLAUDE_MODEL", "OPENAI_MODEL", "OPENROUTER_MODEL", "TRANSCRIBE_MODEL", "TRANSCRIBE_WORDS",
         "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
     ):
         _clean = _value.strip()
@@ -48,6 +48,9 @@ class Settings:
     backup_dir: Path | None = None
     backup_keep: int = 14
     backup_at: time = time(4, 0)  # household time
+    # Names the speech-to-text model should listen for (the baby's name, medicines), from
+    # TRANSCRIBE_WORDS, comma-separated. Medicine names already logged are added on their own.
+    transcribe_words: tuple[str, ...] = ()
 
 
 PROVIDERS = {
@@ -117,5 +120,6 @@ def load_settings() -> Settings:
         backup_dir=ROOT / os.environ["BACKUP_DIR"] if os.environ.get("BACKUP_DIR") else None,
         backup_keep=max(0, int(os.environ.get("BACKUP_KEEP") or 14)),
         backup_at=_clock(os.environ.get("BACKUP_AT") or "04:00", "BACKUP_AT"),
+        transcribe_words=tuple(w.strip() for w in (os.environ.get("TRANSCRIBE_WORDS") or "").split(",") if w.strip()),
     )
 

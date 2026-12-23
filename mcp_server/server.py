@@ -127,6 +127,21 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         return {"timezone": str(tz), "nights": stats.longest_sleep_stretches(events, start, end, tz)}
 
     @server.tool()
+    def feed_gaps(start_date: str, end_date: str) -> dict:
+        """Time between feeds, start to start, for each day from start_date to end_date
+        inclusive and overall: gaps, average_hours, longest_hours, and when the longest ran
+        (longest_from, longest_to).
+
+        Feeds starting within 30 minutes of the one before count as one feed. A gap counts
+        on the day it ended. Gaps over 12 hours are left out (left_out counts them) because
+        they usually mean feeds were not logged. Report the numbers only; don't say whether
+        a gap is too long.
+        """
+        start, end = _range(start_date, end_date)
+        events = reading(lambda: stats.load_events(store, start, end, tz))
+        return {"timezone": str(tz), **stats.feed_gaps(events, start, end, tz)}
+
+    @server.tool()
     def compare_weeks(week_a: str, week_b: str) -> dict:
         """Totals for two 7-day windows and the change between them (B minus A).
 

@@ -169,7 +169,7 @@ Facts about what the app records today, relevant to any fine-tuning or evaluatio
   `GET /backups`, `POST /backups`, `GET /backups/{name}` routes in `main.py` use it)
 - `main.py`: `app` for hosting; Railway's builder starts FastAPI projects with `uvicorn main:app`
 - `mcp_server/server.py`: MCP tools (`get_events`, `daily_totals`, `longest_sleep_stretch`,
-  `compare_weeks`, `since_last`, `summary`, `add_note`) and the `baby://summary/this-week` resource
+  `compare_weeks`, `since_last`, `summary`, `unmatched_sleep_logs`, `add_note`) and the `baby://summary/this-week` resource
 - `web/`: plain HTML and JavaScript, no build step
 - `tests/utterances.yaml`: the 30 sample utterances with expected events
 
@@ -216,7 +216,9 @@ About 2,000 lines of code.
   `replaces_id` and hides the old one; undoing the correction brings the old one back.
 - The model returns flat fields; `ExtractedEvent.details()` nests them into the stored `details` object.
 - Sleep is a `sleep_start` paired with the next `sleep_end`; unpaired logs and stretches over 16
-  hours are left out of sleep numbers. A night is sleeps beginning 6 PM to 6 AM.
+  hours are left out of sleep numbers. `stats.sleep_problems()` names each one; `/log` returns
+  `warnings` when a new asleep follows one never ended, or an awake has no asleep before it, and
+  saves the entry anyway (spec: `specs/2026-12-23_0005_unended-sleep.md`). A night is sleeps beginning 6 PM to 6 AM.
 - Event times are stored in `APP_TZ` with a UTC offset, plus `at_utc` for sorting.
 - All providers share one prompt and one tool schema; a change to either needs the accuracy test
   re-run on each provider in use.

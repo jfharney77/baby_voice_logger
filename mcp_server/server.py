@@ -132,6 +132,23 @@ def create_server(settings: Settings | None = None, store=None) -> MCPServer:
         return {"timezone": str(tz), "nights": stats.longest_sleep_stretches(events, start, end, tz)}
 
     @server.tool()
+    def unmatched_sleep_logs(start_date: str, end_date: str) -> dict:
+        """Sleep logs from start_date to end_date inclusive that don't pair up, and so are
+        left out of every sleep number. Use it to point the caregiver at entries to fix.
+
+        problem is one of: "no_wake" (asleep, then another asleep with no awake between),
+        "open" (the latest asleep, over 16 hours ago, never ended), "too_long" (the next awake
+        came more than 16 hours later; until is that awake), "no_asleep" (awake with no
+        asleep before it).
+        """
+        start, end = _range(start_date, end_date)
+        events = reading(lambda: stats.load_events(store, start, end, tz))
+        now = datetime.now(tz)
+        found = [p for p in stats.sleep_problems(events, now)
+                 if start <= datetime.fromisoformat(p["at"]).astimezone(tz).date() <= end]
+        return {"timezone": str(tz), "unmatched": found}
+
+    @server.tool()
     def compare_weeks(week_a: str, week_b: str) -> dict:
         """Totals for two 7-day windows and the change between them (B minus A).
 

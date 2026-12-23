@@ -57,6 +57,17 @@ def _when(iso: str, tz: ZoneInfo) -> str:
     return f"{_day(moment.date())}, {_clock(moment)}"
 
 
+def sleep_problem_text(problem: dict, tz: ZoneInfo) -> str:
+    """What is wrong with one unpaired sleep log, in words."""
+    kind = problem["problem"]
+    if kind == "no_wake":
+        return "asleep, with no wake-up logged before the next asleep"
+    if kind == "open":
+        return "asleep, with no wake-up logged since"
+    if kind == "too_long":
+        hours = (datetime.fromisoformat(problem["until"]) - datetime.fromisoformat(problem["at"])).total_seconds() / 3600
+        return f"asleep, next awake logged {hours:.1f} hours later ({_when(problem['until'], tz)})"
+    return "awake, with no asleep logged before it"
 # Longest range one summary may cover.
 MAX_DAYS = 366
 
@@ -152,13 +163,17 @@ def summary_markdown(store, start: date, end: date, tz: ZoneInfo, now: datetime 
             awake = _clock(datetime.fromisoformat(night["end"]))
             lines.append(f"| {day} | {asleep} | {awake} | {night['hours']:g} |")
 
-    _, unpaired = stats.sleep_sessions(in_range)
-    if unpaired:
+    problems = [p for p in stats.sleep_problems(events, now)
+                if start <= datetime.fromisoformat(p["at"]).astimezone(tz).date() <= end]
+    if problems:
+        n = len(problems)
         lines += [
             "",
-            f"{unpaired} sleep {'log has' if unpaired == 1 else 'logs have'} no matching asleep or awake "
-            "entry and are left out of the sleep numbers.",
+            f"{n} sleep {'log has' if n == 1 else 'logs have'} no matching asleep or awake "
+            f"entry and {'is' if n == 1 else 'are'} left out of the sleep numbers:",
+            "",
         ]
+        lines += [f"- {_when(p['at'], tz)}: {sleep_problem_text(p, tz)}" for p in problems]
 
     comparison = stats.compare_periods(events, (previous, start - timedelta(days=1)), (start, end), tz)
     before, this = comparison["period_a"], comparison["period_b"]

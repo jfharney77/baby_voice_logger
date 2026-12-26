@@ -27,6 +27,7 @@ from .schema import EventType, ExtractedEvent
 from .store import LocalStore
 from .summary import RangeError, markdown_to_pdf, summary_markdown, summary_range, week_ending
 from .extract import KEY_NAMES, PROMPT_VERSION, PROVIDER_NAMES, ExtractionError, ProviderError, extract_events
+from .times import FutureTimeError, pull_back
 from .transcribe import MAX_BYTES, household_words, transcribe, transcription_model, transcription_provider
 
 # The web folder sits next to the code; fall back to the working directory for
@@ -108,7 +109,7 @@ def caregiver_name(value: str | None) -> str | None:
     return name or None
 
 
-Outcome = Literal["saved", "no_events", "invalid", "extraction_error", "provider_error"]
+Outcome = Literal["saved", "no_events", "invalid", "extraction_error", "provider_error", "future_time"]
 
 
 # The page's one-tap buttons: what each saves, with no model call.
@@ -337,11 +338,17 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             raise fail(err.status, str(err), "provider_error")
         if not events:
             raise fail(422, "Didn't hear anything to log.", "no_events")
+        try:
+            events, moved = pull_back(events, now, text, settings.tz)
+        except FutureTimeError as err:
+            raise fail(422, str(err), "future_time")
 
         batch_id = uuid.uuid4().hex
         rows = db.insert_batch(settings.db_path, batch_id, events, text, settings.tz, extraction("saved"),
                                caregiver=caregiver_name(body.caregiver))
         saved = [present(e, now) for e in rows]
+        for m in moved:
+            saved[m["index"]]["moved_from"] = m["heard"]
         corrected = any(e["replaces_id"] is not None for e in saved)
         summary = "; ".join(e["summary"] for e in saved)
         return {
@@ -349,6 +356,8 @@ def create_app(settings: Settings | None = None, extractor=extract_events, trans
             "events": saved,
             "summary": f"Corrected: {summary}" if corrected else summary,
             "unsure": any(e["unsure"] for e in saved),
+            # A time that hadn't come yet was moved back; the page asks the caregiver to check it.
+            "moved": bool(moved),
             "warnings": sleep_warnings(rows, now),
         }
 

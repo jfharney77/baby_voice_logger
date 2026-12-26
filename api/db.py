@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS extractions (
     prompt_version   TEXT NOT NULL,   -- api.extract.PROMPT_VERSION
     context          TEXT,            -- the full message the model was shown
     arguments        TEXT,            -- its raw record_event arguments, JSON, when it returned any
-    outcome          TEXT NOT NULL,   -- saved, no_events, invalid, extraction_error, provider_error
+    outcome          TEXT NOT NULL,   -- saved, no_events, invalid, extraction_error, provider_error, future_time
     error            TEXT,            -- the message the caregiver saw, for any outcome but 'saved'
     latency_ms       INTEGER NOT NULL,
     batch_id         TEXT             -- events.batch_id of what was saved; NULL unless 'saved'

@@ -244,7 +244,11 @@ async function sendLog(text, source) {
     const result = await api("/log", { text, source, caregiver: caregiver() || undefined });
     // A sleep log that doesn't pair up (an asleep never ended) is saved, then flagged.
     const flags = (result.warnings || []).join(" ");
-    if (result.unsure) {
+    if (result.moved) {
+      // The time heard hadn't come yet, so the server moved it back. Say so plainly.
+      setStatus(`That time hadn't come yet. Logged as: ${result.summary}${flags ? `. ${flags}` : ""}`, "unsure");
+      speak(`Check the time. ${result.summary}. ${flags}`);
+    } else if (result.unsure) {
       setStatus(`Not sure I got that: ${result.summary}${flags ? `. ${flags}` : ""}`, "unsure");
       speak(`Not sure I got that. ${result.summary}. ${flags}`);
     } else if (flags) {

@@ -102,6 +102,8 @@ def _skipped(batch: list[dict]) -> bool:
     first = batch[0]
     if first["batch_id"].startswith("import-"):
         return True  # copied from the laptop: logged at another time, so no context to rebuild
+    if first["batch_id"].startswith("tap-"):
+        return True  # a one-tap button: nobody said anything and no model ran
     return all(r["type"] == "note" and r["confidence"] == 1.0 for r in batch) and bool(
         API_NOTE.match(first["raw_utterance"])
     )

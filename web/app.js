@@ -11,9 +11,10 @@ const speakBox = document.getElementById("speak");
 const sinceEl = document.getElementById("since");
 const whoInput = document.getElementById("who");
 const whoNames = document.getElementById("who-names");
+const quickButtons = document.querySelectorAll("#quick button");
 
 const UNDO_SECONDS = 10;
-const APP_VERSION = "2026-12-23a"; // shown in debug mode, to tell which copy a phone has loaded
+const APP_VERSION = "2026-12-26a"; // shown in debug mode, to tell which copy a phone has loaded
 const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPads report as Macs
@@ -286,6 +287,30 @@ refreshRecent();
     setTalk(recognition ? "idle" : "unsupported");
   }
 }
+
+// One-tap buttons: a diaper or a sleep change, logged as of now, with no model call.
+async function quickLog(kind) {
+  if (busy || listening) return;
+  busy = true;
+  hideUndo();
+  quickButtons.forEach((button) => (button.disabled = true));
+  try {
+    const result = await api("/quick", { kind, caregiver: caregiver() || undefined });
+    const flags = (result.warnings || []).join(" ");
+    const line = flags ? `${result.summary}. ${flags}` : result.summary;
+    setStatus(line, flags ? "unsure" : "ok");
+    speak(line);
+    showUndo(() => api("/undo", { batch_id: result.batch_id }));
+    refreshRecent();
+  } catch (err) {
+    setStatus(err.message, "error");
+  } finally {
+    busy = false;
+    quickButtons.forEach((button) => (button.disabled = false));
+  }
+}
+
+quickButtons.forEach((button) => button.addEventListener("click", () => quickLog(button.dataset.kind)));
 
 async function deleteEvent(event) {
   if (busy) return;

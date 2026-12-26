@@ -62,6 +62,7 @@ def test_sentences_are_sorted_into_cases_review_and_unanswered(app):
     say("gave her something", {"type": "note", "at": "2026-12-10T03:00:00-05:00", "confidence": 0.4, "note": "something given"})
     client.post("/api/notes", json={"text": "added by Claude", "at": "2026-12-10T03:05:00-05:00"})
     client.post("/api/import", json={"events": [{"type": "feed", "at": "2026-12-01T01:00:00-05:00", "details": {"oz": 3}, "raw_utterance": "old laptop entry"}]})
+    client.post("/quick", json={"kind": "wet"})
 
     found = cases.build(db_path, TZ)
     kept, review, unanswered = by_say(found, "cases"), by_say(found, "review"), by_say(found, "needs_expectation")
@@ -69,7 +70,7 @@ def test_sentences_are_sorted_into_cases_review_and_unanswered(app):
     assert set(kept) == {"bottle four ounces at ten past two", "no the right side"}
     assert set(review) == {"nursed left side ten minutes", "gave her something"}
     assert set(unanswered) == {"wet diaper"}
-    assert found["skipped"] == 2  # the API note and the import
+    assert found["skipped"] == 3  # the API note, the import and the button press
 
     bottle = kept["bottle four ounces at ten past two"]
     assert bottle["expect"] == [{"type": "feed", "at": "2026-12-10T02:10:00-05:00", "replaces_id": None,
